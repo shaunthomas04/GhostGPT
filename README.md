@@ -1,0 +1,81 @@
+# GhostGPT
+
+An AI-powered Destiny 2 assistant. Manage your inventory, craft builds, and control your loadouts through natural language — like having a personal Ghost.
+
+> "Build me a Grandmaster Arc Titan."
+> "Move Gjallarhorn to my Titan."
+> "Where is my Fatebringer?"
+> "Save this as a loadout."
+
+## Core principle
+
+The LLM handles intent, strategy, and explanation. A **deterministic build engine** (`ghostgpt/build_engine/`) handles all stat optimization and arithmetic. The two never mix — the engine runs without any LLM and is covered by `tests/`.
+
+The engine models the current **Armor 3.0** sandbox (The Edge of Fate onward): six stats — weapons, health, class, grenade, super, melee — ranging 0–200 with enhanced effects past 100, archetype stat rolls, masterwork (+5 to each unrolled stat), gear tiers, and Tier 5 tuning sockets. All sandbox constants are centralized in `ghostgpt/build_engine/stat_calculator.py` for easy patching after balance updates.
+
+## Architecture
+
+```
+User → LangGraph agent (intent_analysis)
+         ├─ build pipeline: inventory_retrieval → build_request_generation
+         │     → build_optimization (deterministic) → recommendation_generation
+         └─ conversational tool loop: characters / inventory / vault / search /
+               transfers / equipping / loadouts (all via BungieService)
+```
+
+All Bungie API I/O is isolated in `ghostgpt/bungie_service.py`; every write action is audit-logged to `~/.ghostgpt/audit.log`.
+
+## Setup
+
+### 1. Register a Bungie application
+
+1. Go to <https://www.bungie.net/en/Application> and create a new app.
+2. **OAuth Client Type:** `Confidential`
+3. **Redirect URL:** exactly `https://localhost:7777/callback`
+4. **Scope:** check *Read your Destiny 2 information* and *Move or equip Destiny gear and other items*.
+5. Note the **API Key**, **OAuth client_id**, and **OAuth client_secret**.
+
+### 2. Configure
+
+```bash
+cp .env.example .env
+# fill in BUNGIE_API_KEY, BUNGIE_CLIENT_ID, BUNGIE_CLIENT_SECRET, OPENAI_API_KEY
+```
+
+### 3. Install and run
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+ghostgpt
+```
+
+First run:
+- A browser opens for Bungie login. After authorizing, the browser warns about a
+  self-signed localhost certificate — choose **Advanced → Proceed**. (If capture
+  fails, paste the redirect URL into the terminal when prompted.)
+- The Destiny item manifest (~150 MB) is downloaded once per game update and
+  cached to `~/.ghostgpt/manifest/`.
+
+### 4. Talk to your Ghost
+
+```
+You: where is my gjallarhorn?
+You: move it to my titan
+You: build me a grandmaster void titan around Heart of Inmost Light, 100 health
+You: equip build 1
+You: save this as a loadout in slot 3
+```
+
+`ghostgpt --reauth` forces a fresh login. Tokens live in `~/.ghostgpt/tokens.json`.
+
+## Tests
+
+```bash
+pytest          # build engine tests — no LLM, no network, no API keys needed
+```
+
+## Status
+
+Phases 1–4 of the MVP (inventory assistant, inventory actions, loadout management, build generation) are implemented for the CLI, on the current Armor 3.0 stat system. The FastAPI/PostgreSQL/Redis/React service deployment from `CLAUDE.md` is the next milestone — the audit logger and service layer are already interface-driven so they can be swapped in.

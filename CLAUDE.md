@@ -1,0 +1,234 @@
+# GhostGPT — Project Knowledge Base
+
+This file is the single source of truth for architectural decisions, coding standards, and project philosophy. Every future conversation should treat this as the authoritative reference.
+
+---
+
+## Project Identity
+
+GhostGPT is an AI-powered Destiny 2 assistant that feels like having a personal Ghost. It understands a player's inventory and can manage equipment through natural language.
+
+Example interactions:
+- "Build me a Grandmaster Arc Titan."
+- "Move Gjallarhorn to my Titan."
+- "Show duplicate weapons."
+- "Optimize for 100 health and 100 grenade."
+- "Equip my best PvP setup."
+- "Build around Hazardous Propulsion."
+
+### Stat System (Armor 3.0 — current sandbox)
+
+The game uses the Armor 3.0 system introduced in The Edge of Fate (July 2025).
+The six stats are **weapons, health, class, grenade, super, melee** (0–200 each;
+no tiers — every point counts, enhanced effects unlock past 100). Armor rolls
+three stats via archetypes (Brawler, Gunner, Specialist, Grenadier, Paragon,
+Bulwark); masterworking adds +5 to each unrolled stat; Tier 5 gear has a tuning
+socket (move 5 points between stats). Artifice armor's +3 system is gone.
+All sandbox constants live in `build_engine/stat_calculator.py`.
+
+---
+
+## Core Architectural Principle — THE MOST IMPORTANT RULE
+
+**The LLM is NOT the build optimizer.**
+
+This is the foundational constraint that all architecture decisions flow from.
+
+### LLM Responsibilities
+- Understand user intent
+- Gather requirements through conversation
+- Select build strategy (activity type, meta context, sandbox reasoning)
+- Choose subclasses, aspects, and fragments
+- Choose weapon archetypes and champion coverage
+- Explain recommendations in plain language
+- Orchestrate workflows by calling structured tools
+- Generate `BuildRequest` objects for the engine
+
+### Deterministic Build Engine Responsibilities
+- Enumerate all valid armor combinations
+- Calculate stat distributions
+- Apply masterwork bonuses
+- Apply gear-tier tuning mods
+- Apply mod costs and energy limits
+- Enforce mod constraints (e.g., no duplicate combat mods)
+- Score and rank candidate builds
+- Produce reproducible results given the same input
+
+### Architecture Pattern
+```
+User
+→ LLM Agent (intent, strategy, explanation)
+→ Structured BuildRequest
+→ Deterministic Build Engine
+→ Ranked Build Results
+→ LLM Explanation Layer
+```
+
+**Never allow the LLM to directly perform stat optimization or arithmetic over armor combinations.**
+
+---
+
+## Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Backend language | Python |
+| API framework | FastAPI |
+| Agent orchestration | LangGraph |
+| LLM abstraction | LangChain |
+| Data validation | Pydantic v2 |
+| Database | PostgreSQL |
+| Cache / session | Redis |
+| Frontend | React + TypeScript |
+| Auth | Bungie OAuth 2.0 |
+| Containerization | Docker / Docker Compose |
+
+---
+
+## LangGraph Philosophy
+
+GhostGPT uses LangGraph as its primary orchestration layer. Do not reduce this to a simple ReAct loop.
+
+Use explicit, named graph nodes:
+
+| Node | Responsibility |
+|---|---|
+| `intent_analysis` | Parse and classify user intent |
+| `inventory_retrieval` | Fetch character + vault inventory |
+| `character_retrieval` | Fetch character stats and loadouts |
+| `build_request_generation` | Produce a typed `BuildRequest` from LLM reasoning |
+| `build_optimization` | Run deterministic engine over inventory |
+| `recommendation_generation` | LLM explains ranked results |
+| `equipment_transfer` | Execute Bungie API transfer calls |
+| `loadout_creation` | Assemble and persist loadout |
+| `loadout_equip` | Apply loadout via Bungie API |
+
+Graph state must be strongly typed using Pydantic models. Favor deterministic workflows over autonomous loops. Only introduce autonomous loops when the task genuinely requires iterative discovery.
+
+---
+
+## Bungie API Principles
+
+### Read Operations Supported
+- Characters (class, stats, subclass)
+- Inventory (equipped + unequipped)
+- Vault
+- Weapons (perks, rolls, masterworks)
+- Armor (stats, energy, masterworks)
+- Stats and stat breakpoints
+- Perks and perk trees
+- Saved loadouts
+- Subclass configuration
+
+### Write Operations Supported
+- Transfer items (character ↔ vault, character ↔ character)
+- Equip single item
+- Equip multiple items
+- Create loadout
+- Save loadout snapshot
+- Apply loadout
+
+### Bungie API Constraints
+- **Cannot delete or dismantle items.** This is an intentional Bungie limitation.
+- Transfers are reversible. Equipping is low-risk. Therefore no confirmation workflow is required.
+- **All write actions must be logged.** Maintain audit trails in PostgreSQL.
+- Surface planned actions to the user when the request involves multiple transfers or a full loadout swap.
+
+### API Isolation Rule
+All Bungie API interactions must go through a dedicated service layer (`bungie_service`). No route handler or agent node may call the Bungie API directly. This makes the entire API surface testable and swappable.
+
+---
+
+## Build Engine Design
+
+The build engine is a standalone Python module with no LLM dependency.
+
+```
+backend/
+  ghostgpt/
+    build_engine/
+      __init__.py
+      optimizer.py       # Main entry point — enumerate and rank builds
+      scorer.py          # Scoring function for a complete build
+      constraints.py     # Mod and armor constraint enforcement
+      armor_search.py    # Filter and rank armor from inventory
+      stat_calculator.py # Compute final stats from armor + mods + masterworks
+      mod_allocator.py   # Assign mods to armor slots within energy limits
+```
+
+The build engine must be fully usable from a Python REPL or test without any LLM running.
+
+---
+
+## Build Request Schema
+
+All build generation starts with a `BuildRequest`. The LLM produces it; the engine consumes it.
+
+```python
+class BuildRequest(BaseModel):
+    activity_type: str                    # e.g. "grandmaster", "raid", "pvp"
+    character_class: str                  # "titan" | "hunter" | "warlock"
+    subclass: str | None                  # e.g. "arc", "void", "solar"
+    preferred_exotic: str | None          # e.g. "Heart of Inmost Light"
+    preferred_weapons: list[str]          # e.g. ["Gjallarhorn", "Revision Zero"]
+    stat_priorities: list[str]            # ordered, e.g. ["health", "grenade"]
+    constraints: dict[str, Any]           # e.g. {"min_health": 100}
+```
+
+---
+
+## MVP Scope
+
+### Phase 1 — Inventory Assistant
+- Bungie OAuth login
+- Inventory and vault retrieval
+- Item search ("Where is my Fatebringer?")
+- Filtered item queries ("Show void weapons")
+
+### Phase 2 — Inventory Actions
+- Transfer items between characters and vault
+- Basic character management
+
+### Phase 3 — Loadout Management
+- Create and save loadouts
+- Equip saved loadouts
+- View current loadouts
+
+### Phase 4 — Build Generation
+- Structured `BuildRequest` creation via LLM
+- Deterministic armor optimization
+- Full equipment automation from a natural language prompt
+
+---
+
+## Code Quality Rules
+
+- **Strict typing everywhere.** No `Any` except where genuinely unavoidable and documented.
+- **Pydantic v2 models for all data contracts.** Request bodies, response shapes, graph state, build schemas.
+- **No hidden magic.** No clever metaclasses, no implicit behavior that isn't obvious from reading the code.
+- **Minimize agent autonomy.** The agent orchestrates; deterministic code executes.
+- **Favor deterministic behavior.** If the same input can produce different outputs, that is a bug unless it's an LLM explanation layer.
+- **Bungie API isolated behind service layers.** Nothing touches the API directly except `BungieService`.
+- **All external calls must be mockable.** Every service that talks to Bungie, PostgreSQL, or Redis must accept dependency injection.
+- **Write code as if GhostGPT will support thousands of concurrent users.** Design for horizontal scale from day one.
+
+---
+
+## Future Vision (Backlog — Not Yet Scoped)
+
+- Weekly meta awareness (auto-parse Bungie TWAB and community sources)
+- Artifact perk recommendations by activity
+- Raid-specific and dungeon-specific build presets
+- PvP build recommendations with map/mode awareness
+- Usage analytics (most-used weapons, build performance tracking)
+- Weapon roll analysis (god roll scoring)
+- Vault cleanup recommendations (duplicates, low-roll flagging)
+- Build sharing (shareable URLs, community templates)
+- Team composition recommendations
+- Seasonal mod awareness
+
+---
+
+## Session Continuity Note
+
+This CLAUDE.md is loaded at the start of every session. When continuing work, always read this file first to restore context. Do not re-derive or re-discuss decisions already recorded here unless the user explicitly requests a revision.
