@@ -43,6 +43,8 @@ class ManifestService:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._version: str = ""
         self._items: dict[int, ItemDef] = {}
+        self._milestones: dict[int, tuple[str, str]] = {}  # hash -> (name, description)
+        self._modifiers: dict[int, tuple[str, str]] = {}   # hash -> (name, description)
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -53,6 +55,12 @@ class ManifestService:
             self._version = meta["version"]
             paths = meta["jsonWorldComponentContentPaths"]["en"]
             self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
+            self._milestones = await self._load_names(
+                client, paths.get("DestinyMilestoneDefinition"), "milestones"
+            )
+            self._modifiers = await self._load_names(
+                client, paths.get("DestinyActivityModifierDefinition"), "modifiers"
+            )
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
         cache_file = self._cache_dir / f"items-{self._version}.json"
@@ -78,6 +86,29 @@ class ManifestService:
             for h, f in raw.items()
         }
 
+    async def _load_names(
+        self, client: httpx.AsyncClient, path: str | None, label: str
+    ) -> dict[int, tuple[str, str]]:
+        """Load a definition table down to (name, description) per hash, cached."""
+        if not path:
+            return {}
+        cache_file = self._cache_dir / f"{label}-{self._version}.json"
+        if cache_file.exists():
+            raw: dict[str, list[str]] = json.loads(cache_file.read_text())
+        else:
+            full = await self._get_json(client, CONTENT_URL + path)
+            raw = {
+                h: [
+                    d.get("displayProperties", {}).get("name", ""),
+                    d.get("displayProperties", {}).get("description", ""),
+                ]
+                for h, d in full.items()
+            }
+            for old in self._cache_dir.glob(f"{label}-*.json"):
+                old.unlink()
+            cache_file.write_text(json.dumps(raw))
+        return {int(h): (v[0], v[1]) for h, v in raw.items()}
+
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
         r = await client.get(url)
@@ -92,6 +123,14 @@ class ManifestService:
     def item_name(self, item_hash: int) -> str:
         d = self._items.get(item_hash)
         return d.name if d else f"[{item_hash}]"
+
+    def milestone_name(self, milestone_hash: int) -> str:
+        entry = self._milestones.get(milestone_hash)
+        return entry[0] if entry and entry[0] else f"[{milestone_hash}]"
+
+    def modifier(self, modifier_hash: int) -> tuple[str, str] | None:
+        """(name, description) for an activity modifier, or None."""
+        return self._modifiers.get(modifier_hash)
 
 
 def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:

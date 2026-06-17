@@ -62,6 +62,14 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] LLM explanation layer for ranked results
 - [ ] End-to-end: natural language prompt → full equipment automation
 
+## Activities / World State (read-only)
+- [x] Weekly activities — `weekly_activities` (this week's raids/dungeons + reset
+      countdown) and `activity_modifiers` (a weekly activity's modifiers, explained).
+      Uses public milestones (API key only, no OAuth); verified rotation is live.
+- [ ] Nightfall detail + selectable skulls + difficulty tiers (needs character
+      component 204 / OAuth — verify against a live account)
+- [ ] Pinnacle weekly checklist (live milestone completion state)
+
 ## Orchestration (cross-cutting, per CLAUDE.md)
 - [ ] LangGraph graph with named nodes (intent_analysis, inventory_retrieval,
       character_retrieval, build_request_generation, build_optimization,

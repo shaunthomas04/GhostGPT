@@ -12,10 +12,13 @@ Node mapping (CLAUDE.md):
                         search_item / inspect_item
   equipment_transfer  → remove_item / remove_all_items / move_item /
                         pull_from_postmaster
+  world_state         → weekly_activities / activity_modifiers
 """
 
 import asyncio
+import datetime
 import difflib
+import re
 from typing import Any
 
 from langchain_core.tools import tool
@@ -126,6 +129,50 @@ def _scope_characters(ctx: SessionContext, character_class: str) -> tuple[set[st
     if char is None:
         return f"No character matching '{character_class}' found."
     return {char.character_id}, f"your {char.class_name.title()}"
+
+
+def _clean_desc(text: str) -> str:
+    """Strip Bungie's dynamic templating tokens (e.g. '{var:123}') for readability."""
+    return re.sub(r"\s*\{var:\d+\}\s*", " ", text).strip()
+
+
+def _reset_countdown(end_dates: list[str]) -> str:
+    """Human 'reset in Xd Yh' line from the soonest future milestone end date."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    future: list[datetime.datetime] = []
+    for raw in end_dates:
+        try:
+            dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt > now:
+            future.append(dt)
+    if not future:
+        return ""
+    nxt = min(future)
+    delta = nxt - now
+    return (
+        f"Weekly reset in {delta.days}d {delta.seconds // 3600}h "
+        f"({nxt:%a %b %d, %H:%M UTC})."
+    )
+
+
+def _weekly_modifiers_by_name(
+    ctx: SessionContext, data: dict[str, Any]
+) -> dict[str, set[int]]:
+    """Map each named weekly activity to the union of its modifier hashes."""
+    by_name: dict[str, set[int]] = {}
+    for milestone_hash, milestone in data.items():
+        activities = milestone.get("activities") or []
+        if not activities:
+            continue
+        name = ctx.manifest.milestone_name(int(milestone_hash))
+        if name.startswith("["):  # unresolved hash — skip
+            continue
+        mods = by_name.setdefault(name, set())
+        for activity in activities:
+            mods.update(activity.get("modifierHashes") or [])
+    return by_name
 
 
 def _perk_matches(perk_term: str, perks: list[str]) -> bool:
@@ -599,6 +646,63 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             parts.append("Some slots were full — make room and pull the rest.")
         return " ".join(parts) or "Nothing to pull."
 
+    @tool
+    async def weekly_activities() -> str:
+        """This week's featured/weekly activities (raids, dungeons, etc.) and time
+        until the weekly reset. Public rotation data — reflects the current week."""
+        data = await ctx.service.get_public_milestones()
+        if not data:
+            return "No weekly activity data is available right now."
+
+        names: set[str] = set()
+        end_dates: list[str] = []
+        for milestone_hash, milestone in data.items():
+            if not (milestone.get("activities") or []):
+                continue  # engram/quest milestones with no activity
+            name = ctx.manifest.milestone_name(int(milestone_hash))
+            if name.startswith("["):
+                continue
+            names.add(name)
+            if milestone.get("endDate"):
+                end_dates.append(milestone["endDate"])
+
+        if not names:
+            return "No featured activities are listed this week."
+        lines = ["This week's activities:"]
+        lines += [f"  - {n}" for n in sorted(names)]
+        reset = _reset_countdown(end_dates)
+        if reset:
+            lines.append(reset)
+        return "\n".join(lines)
+
+    @tool
+    async def activity_modifiers(name: str) -> str:
+        """Explain the modifiers active on a weekly activity (e.g. a raid) this week.
+        Fuzzy-matches the activity name; lists each modifier with its description."""
+        data = await ctx.service.get_public_milestones()
+        by_name = _weekly_modifiers_by_name(ctx, data)
+        if not by_name:
+            return "No weekly activities with modifiers are available right now."
+
+        resolved = _fuzzy_resolve(name, list(by_name))
+        if resolved is None:
+            return (
+                f"No weekly activity resembling '{name}'. This week: "
+                + ", ".join(sorted(by_name))
+            )
+
+        lines = [f"Modifiers on {resolved}:"]
+        for modifier_hash in sorted(by_name[resolved]):
+            entry = ctx.manifest.modifier(modifier_hash)
+            if entry is None or not entry[0]:
+                continue
+            mod_name, mod_desc = entry
+            mod_desc = _clean_desc(mod_desc)
+            lines.append(f"  - {mod_name}: {mod_desc}" if mod_desc else f"  - {mod_name}")
+        if len(lines) == 1:
+            return f"{resolved} has no notable modifiers listed this week."
+        return "\n".join(lines)
+
     return [
         get_characters,
         search_item,
@@ -610,4 +714,6 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         remove_all_items,
         move_item,
         pull_from_postmaster,
+        weekly_activities,
+        activity_modifiers,
     ]

@@ -56,6 +56,9 @@ Rules:
 - The Postmaster holds lost/earned items. Use list_postmaster to see it and
   pull_from_postmaster to retrieve items (a name, or everything). It defaults to
   the current guardian. Postmaster items must be pulled before they can be moved.
+- For "what's this week" / raids / dungeons, use weekly_activities. For an
+  activity's modifiers ("what are the modifiers on Vow this week"), use
+  activity_modifiers and explain them plainly.
 - If a destination (vault or character) is full, the tool says so — relay that
   and suggest freeing up space; don't keep retrying.
 - Equipped items can't be transferred — the tools skip them; mention that the

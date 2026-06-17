@@ -105,6 +105,11 @@ class BungieService:
     async def get_memberships(self) -> dict[str, Any]:
         return await self._get("/User/GetMembershipsForCurrentUser/")
 
+    async def get_public_milestones(self) -> dict[str, Any]:
+        """This week's public milestones (rotating activities + modifiers + reset
+        windows). Public data — needs only the API key, not the user's auth."""
+        return await self._get("/Destiny2/Milestones/")
+
     async def get_profile(
         self, membership_type: int, membership_id: str, components: list[int]
     ) -> dict[str, Any]:
