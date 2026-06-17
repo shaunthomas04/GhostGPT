@@ -1,12 +1,11 @@
 """Destiny 2 manifest service.
 
 Downloads the English DestinyInventoryItemDefinition table once per manifest
-version, strips it down to the fields GhostGPT needs, and caches the result on
-disk (~10-20 MB instead of the full ~200 MB table). Also caches the small
-stat-name and loadout-identifier tables.
+version, strips it to the fields GhostGPT needs, and caches the result on disk
+(~10-20 MB instead of the full ~150-200 MB table). Item *and* plug/perk names
+both resolve from this one table.
 
-This is part of the service layer: nothing outside this module fetches
-manifest content.
+Part of the service layer: nothing outside this module fetches manifest content.
 """
 
 import json
@@ -38,18 +37,12 @@ class ItemDef:
 
 
 class ManifestService:
-    def __init__(self, api_key: str, cache_dir: Path | None = None) -> None:
+    def __init__(self, api_key: str, cache_dir: Path) -> None:
         self._api_key = api_key
-        self._cache_dir = cache_dir or Path.home() / ".ghostgpt" / "manifest"
+        self._cache_dir = cache_dir
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._version: str = ""
-        self._paths: dict[str, str] = {}
         self._items: dict[int, ItemDef] = {}
-        self._stat_names: dict[int, str] = {}
-        self._loadout_names: dict[int, str] = {}
-        self._loadout_defaults: tuple[int, int, int] = (0, 0, 0)
-
-    # ── Loading ───────────────────────────────────────────────────────────────
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -58,24 +51,16 @@ class ManifestService:
         ) as client:
             meta = (await self._get_json(client, f"{PLATFORM_URL}/Destiny2/Manifest/"))["Response"]
             self._version = meta["version"]
-            self._paths = meta["jsonWorldComponentContentPaths"]["en"]
+            paths = meta["jsonWorldComponentContentPaths"]["en"]
+            self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
 
-            self._items = await self._load_items(client)
-            self._stat_names = {
-                int(h): d.get("displayProperties", {}).get("name", "")
-                for h, d in (await self._component(client, "DestinyStatDefinition")).items()
-            }
-            await self._load_loadout_tables(client)
-
-    async def _load_items(self, client: httpx.AsyncClient) -> dict[int, ItemDef]:
-        cache_file = self._cache_dir / f"items-v2-{self._version}.json"
+    async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
+        cache_file = self._cache_dir / f"items-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
         else:
             print("Downloading Destiny item manifest (one-time per game update, ~150 MB)...")
-            full = await self._get_json(
-                client, CONTENT_URL + self._paths["DestinyInventoryItemDefinition"]
-            )
+            full = await self._get_json(client, CONTENT_URL + item_path)
             raw = _strip_items(full)
             for old in self._cache_dir.glob("items-*.json"):
                 old.unlink()
@@ -93,33 +78,6 @@ class ManifestService:
             for h, f in raw.items()
         }
 
-    async def _load_loadout_tables(self, client: httpx.AsyncClient) -> None:
-        names = await self._component(client, "DestinyLoadoutNameDefinition")
-        icons = await self._component(client, "DestinyLoadoutIconDefinition")
-        colors = await self._component(client, "DestinyLoadoutColorDefinition")
-        self._loadout_names = {
-            int(h): d.get("displayProperties", {}).get("name", f"Loadout {h}")
-            for h, d in names.items()
-        }
-        self._loadout_defaults = (
-            min(int(h) for h in names),
-            min(int(h) for h in icons),
-            min(int(h) for h in colors),
-        )
-
-    async def _component(
-        self, client: httpx.AsyncClient, name: str
-    ) -> dict[str, dict[str, Any]]:
-        cache_file = self._cache_dir / f"{name}-{self._version}.json"
-        if cache_file.exists():
-            data: dict[str, dict[str, Any]] = json.loads(cache_file.read_text())
-            return data
-        data = await self._get_json(client, CONTENT_URL + self._paths[name])
-        for old in self._cache_dir.glob(f"{name}-*.json"):
-            old.unlink()
-        cache_file.write_text(json.dumps(data))
-        return data
-
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
         r = await client.get(url)
@@ -135,18 +93,9 @@ class ManifestService:
         d = self._items.get(item_hash)
         return d.name if d else f"[{item_hash}]"
 
-    def stat_name(self, stat_hash: int) -> str:
-        return self._stat_names.get(stat_hash, f"[{stat_hash}]")
-
-    def loadout_name(self, name_hash: int) -> str:
-        return self._loadout_names.get(name_hash, "Unnamed")
-
-    def loadout_default_identifiers(self) -> tuple[int, int, int]:
-        """(name_hash, icon_hash, color_hash) usable for SnapshotLoadout."""
-        return self._loadout_defaults
-
 
 def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
+    """Keep only the named items and only the fields GhostGPT uses."""
     out: dict[str, list[Any]] = {}
     for h, d in full.items():
         name = d.get("displayProperties", {}).get("name", "")

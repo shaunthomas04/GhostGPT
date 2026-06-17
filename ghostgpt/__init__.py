@@ -1,3 +1,3 @@
-"""GhostGPT — an AI-powered Destiny 2 assistant."""
+"""GhostGPT — an AI-powered Destiny 2 inventory assistant."""
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"

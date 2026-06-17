@@ -1,9 +1,11 @@
-"""
-GhostGPT CLI entry point.
+"""GhostGPT terminal entry point.
 
 Usage:
-    ghostgpt              # start chat session
-    ghostgpt --reauth     # force re-authentication
+    python -m ghostgpt.cli        # start a chat session
+    python -m ghostgpt.cli --reauth   # force re-authentication
+
+A simple REPL: authenticate, load the manifest, then forward each line to the
+agent and print Ghost's reply.
 """
 
 import asyncio
@@ -18,8 +20,9 @@ from ghostgpt.audit import JsonlAuditLogger
 from ghostgpt.auth import authenticate, is_token_expired, load_tokens, refresh_access_token
 from ghostgpt.bungie_service import BungieService
 from ghostgpt.config import settings
+from ghostgpt.inventory import SessionContext
 from ghostgpt.manifest import ManifestService
-from ghostgpt.tools import SessionContext, create_tools
+from ghostgpt.tools import create_tools
 
 
 async def _resolve_tokens(force_reauth: bool) -> dict[str, Any]:
@@ -43,21 +46,16 @@ async def _chat_turn(agent: Any, config: dict[str, Any], user_input: str) -> Non
         config,
         stream_mode="updates",
     ):
-        for node, payload in update.items():
+        for payload in update.values():
             if not isinstance(payload, dict):
                 continue
-            messages = payload.get("messages") or []
-            if not messages:
-                if node == "build_optimization":
-                    print("  ⋯ running build optimizer")
-                continue
-            last = messages[-1]
-            if isinstance(last, AIMessage):
-                if last.tool_calls:
-                    names = ", ".join(tc["name"] for tc in last.tool_calls)
-                    print(f"  ⋯ {names}")
-                elif last.content:
-                    final_text = str(last.content)
+            for message in payload.get("messages") or []:
+                if isinstance(message, AIMessage):
+                    if message.tool_calls:
+                        names = ", ".join(tc["name"] for tc in message.tool_calls)
+                        print(f"  ⋯ {names}")
+                    elif message.content:
+                        final_text = str(message.content)
     print(f"\nGhost: {final_text or '(no response)'}\n")
 
 
@@ -80,11 +78,11 @@ async def run() -> None:
             membership_id=tokens["membership_id"],
         )
         tools = create_tools(ctx)
-        agent = create_agent(ctx, tools, checkpointer=MemorySaver())
+        agent = create_agent(tools, checkpointer=MemorySaver())
         config: dict[str, Any] = {"configurable": {"thread_id": "cli-session"}}
 
-        print(f"Ghost online. Guardian {tokens.get('display_name', '')} connected.")
-        print("Try: \"where is my Gjallarhorn?\", \"build me a Grandmaster Arc Titan\".")
+        print(f"\nGhost online. Guardian {tokens.get('display_name', '')} connected.")
+        print('Try: "where is my Fatebringer?", "remove my Fatebringer", "remove all my Titan\'s armor".')
         print("Type 'exit' to quit.\n")
 
         while True:
@@ -93,16 +91,14 @@ async def run() -> None:
             except (EOFError, KeyboardInterrupt):
                 print("\nGhost: Good hunting, Guardian.")
                 break
-
             if not user_input:
                 continue
             if user_input.lower() in ("exit", "quit"):
                 print("Ghost: Good hunting, Guardian.")
                 break
-
             try:
                 await _chat_turn(agent, config, user_input)
-            except Exception as e:  # keep the session alive on transient API errors
+            except Exception as e:  # keep the session alive on transient errors
                 print(f"\nGhost: Something went wrong: {e}\n")
 
 

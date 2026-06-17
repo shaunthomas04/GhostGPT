@@ -1,0 +1,200 @@
+"""Deterministic tests for the inventory-management tools.
+
+No network: a stub BungieService records transfers (and can simulate a throttle),
+and a stub manifest resolves hashes. Proves remove_item / remove_all_items
+behavior per CLAUDE.md's "all external calls mockable" rule.
+"""
+
+from typing import Any
+
+import pytest
+
+from ghostgpt.bungie_service import BungieAPIError
+from ghostgpt.config import settings
+from ghostgpt.inventory import SessionContext
+from ghostgpt.manifest import ItemDef
+from ghostgpt.tools import create_tools
+
+# Item-definition hashes used in the fixture profile.
+FATEBRINGER = 100  # weapon (itemType 3)
+HELMET = 200       # armor  (itemType 2)
+EXPLOSIVE_PAYLOAD = 900
+OUTLAW = 901
+
+
+class StubManifest:
+    def __init__(self) -> None:
+        self._items = {
+            FATEBRINGER: ItemDef("Fatebringer", 3, "Hand Cannon", 4, 3, 1234),
+            HELMET: ItemDef("Cool Helm", 2, "Helmet", 4, 0, 5678),
+        }
+        self._plugs = {EXPLOSIVE_PAYLOAD: "Explosive Payload", OUTLAW: "Outlaw"}
+
+    def item(self, item_hash: int) -> ItemDef | None:
+        return self._items.get(item_hash)
+
+    def item_name(self, item_hash: int) -> str:
+        d = self._items.get(item_hash)
+        if d:
+            return d.name
+        return self._plugs.get(item_hash, f"[{item_hash}]")
+
+
+class StubService:
+    def __init__(self, profile: dict[str, Any], throttle_first: bool = False) -> None:
+        self._profile = profile
+        self.transfers: list[str] = []
+        self._throttle_remaining = 1 if throttle_first else 0
+
+    async def get_profile(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return self._profile
+
+    async def transfer_item(
+        self,
+        item_hash: int,
+        instance_id: str,
+        character_id: str,
+        membership_type: int,
+        to_vault: bool,
+        stack_size: int = 1,
+    ) -> None:
+        if self._throttle_remaining > 0:
+            self._throttle_remaining -= 1
+            raise BungieAPIError(429, "throttled", throttle_seconds=0.01)
+        self.transfers.append(instance_id)
+
+
+def _item(item_hash: int, instance_id: str) -> dict[str, Any]:
+    return {"itemHash": item_hash, "itemInstanceId": instance_id}
+
+
+def _profile() -> dict[str, Any]:
+    return {
+        "characters": {"data": {"char1": {"classType": 0, "light": 2000}}},
+        "profileInventory": {"data": {"items": [_item(FATEBRINGER, "fb_vault")]}},
+        "characterInventories": {
+            "data": {
+                "char1": {
+                    "items": [
+                        _item(FATEBRINGER, "fb_ep"),
+                        _item(FATEBRINGER, "fb_outlaw"),
+                        _item(HELMET, "helm_bag"),
+                    ]
+                }
+            }
+        },
+        "characterEquipment": {
+            "data": {
+                "char1": {
+                    "items": [
+                        _item(FATEBRINGER, "fb_equipped"),
+                        _item(HELMET, "helm_equipped"),
+                    ]
+                }
+            }
+        },
+        "itemComponents": {
+            "sockets": {
+                "data": {
+                    "fb_ep": {"sockets": [{"plugHash": EXPLOSIVE_PAYLOAD, "isVisible": True}]},
+                    "fb_outlaw": {"sockets": [{"plugHash": OUTLAW, "isVisible": True}]},
+                }
+            }
+        },
+    }
+
+
+def _tools(service: StubService) -> dict[str, Any]:
+    ctx = SessionContext(
+        service=service,  # type: ignore[arg-type]
+        manifest=StubManifest(),  # type: ignore[arg-type]
+        membership_type=3,
+        membership_id="m1",
+    )
+    return {t.name: t for t in create_tools(ctx)}
+
+
+@pytest.fixture(autouse=True)
+def _fast_transfers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No pacing delay during tests.
+    monkeypatch.setattr(settings, "transfer_delay_seconds", 0.0)
+
+
+async def test_remove_item_moves_all_matching_unequipped() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke({"name": "Fatebringer"})
+
+    # Both unequipped character Fatebringers move; vault + equipped are not transferred.
+    assert sorted(service.transfers) == ["fb_ep", "fb_outlaw"]
+    assert "Moved 2" in result
+    assert "equipped" in result.lower()
+
+
+async def test_remove_item_perk_filter() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke(
+        {"name": "Fatebringer", "perk": "explosive payload"}
+    )
+
+    assert service.transfers == ["fb_ep"]
+    assert "Moved 1" in result
+
+
+async def test_remove_item_not_found() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke({"name": "Gjallarhorn"})
+
+    assert service.transfers == []
+    assert "Couldn't find" in result
+
+
+async def test_remove_item_fuzzy_matches_typo() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    # Mistyped / voice-garbled name still resolves to the owned Fatebringer.
+    result = await tools["remove_item"].ainvoke({"name": "fate bringer"})
+
+    assert sorted(service.transfers) == ["fb_ep", "fb_outlaw"]
+    assert "Fatebringer" in result
+    assert "best match" in result
+
+
+async def test_remove_all_armor_executes_immediately_and_skips_equipped() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_all_items"].ainvoke({"category": "armor"})
+
+    # No confirmation step: the unequipped helmet moves now; equipped one skipped.
+    assert service.transfers == ["helm_bag"]
+    assert "Moved 1" in result
+
+
+async def test_remove_all_weapons_executes_immediately() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    await tools["remove_all_items"].ainvoke({"category": "weapons"})
+
+    # Both unequipped character Fatebringers move (vault + equipped excluded).
+    assert sorted(service.transfers) == ["fb_ep", "fb_outlaw"]
+
+
+async def test_throttle_is_retried() -> None:
+    service = StubService(_profile(), throttle_first=True)
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke(
+        {"name": "Fatebringer", "perk": "explosive payload"}
+    )
+
+    # The first transfer attempt throttles, then succeeds on retry.
+    assert service.transfers == ["fb_ep"]
+    assert "Moved 1" in result

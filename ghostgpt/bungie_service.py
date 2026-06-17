@@ -13,34 +13,39 @@ from ghostgpt.audit import AuditLogger, NullAuditLogger
 
 BASE_URL = "https://www.bungie.net/Platform"
 
-CLASS_NAMES = {0: "Titan", 1: "Hunter", 2: "Warlock"}
+CLASS_NAMES = {0: "titan", 1: "hunter", 2: "warlock"}
 
-# Profile components used by GhostGPT.
-COMPONENT_PROFILE_INVENTORY = 102  # vault
-COMPONENT_CHARACTERS = 200
-COMPONENT_CHARACTER_INVENTORIES = 201
-COMPONENT_CHARACTER_EQUIPMENT = 205
-COMPONENT_CHARACTER_LOADOUTS = 206
-COMPONENT_ITEM_INSTANCES = 300
-COMPONENT_ITEM_STATS = 304
-COMPONENT_ITEM_SOCKETS = 305
+# Profile components GhostGPT requests.
+COMPONENT_PROFILE_INVENTORY = 102      # the vault
+COMPONENT_CHARACTERS = 200             # class, power, stats
+COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
+COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
+COMPONENT_ITEM_SOCKETS = 305           # socketed perks/mods (for perk matching)
 
-FULL_PROFILE_COMPONENTS = [
+PROFILE_COMPONENTS = [
     COMPONENT_PROFILE_INVENTORY,
     COMPONENT_CHARACTERS,
     COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTER_EQUIPMENT,
-    COMPONENT_CHARACTER_LOADOUTS,
-    COMPONENT_ITEM_INSTANCES,
-    COMPONENT_ITEM_STATS,
     COMPONENT_ITEM_SOCKETS,
 ]
 
 
 class BungieAPIError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    """A non-success response from the Bungie API.
+
+    `throttle_seconds` is set when Bungie asks us to back off (rate limiting),
+    so callers can wait the requested amount before retrying.
+    """
+
+    def __init__(self, status: int, message: str, throttle_seconds: float = 0.0) -> None:
         super().__init__(message)
         self.status = status
+        self.throttle_seconds = throttle_seconds
+
+    @property
+    def is_throttled(self) -> bool:
+        return self.status == 429 or self.throttle_seconds > 0
 
 
 class BungieService:
@@ -80,11 +85,16 @@ class BungieService:
     @staticmethod
     def _unwrap(r: httpx.Response) -> Any:
         if r.status_code == 429:
-            raise BungieAPIError(429, "Rate limited by Bungie API — please wait a moment.")
+            raise BungieAPIError(429, "Rate limited by Bungie API.", throttle_seconds=1.0)
         data = r.json()
         error_code = data.get("ErrorCode", 1)
+        throttle = float(data.get("ThrottleSeconds", 0) or 0)
         if error_code != 1:
-            raise BungieAPIError(error_code, data.get("Message", "Bungie API error"))
+            raise BungieAPIError(
+                error_code,
+                data.get("Message", "Bungie API error"),
+                throttle_seconds=throttle,
+            )
         r.raise_for_status()
         return data.get("Response", data)
 
@@ -101,18 +111,7 @@ class BungieService:
             components=",".join(str(c) for c in components),
         )
 
-    async def get_item_instance(
-        self, membership_type: int, membership_id: str, instance_id: str
-    ) -> dict[str, Any]:
-        return await self._get(
-            f"/Destiny2/{membership_type}/Profile/{membership_id}/Item/{instance_id}/",
-            components=",".join(
-                str(c)
-                for c in (COMPONENT_ITEM_INSTANCES, COMPONENT_ITEM_STATS, COMPONENT_ITEM_SOCKETS)
-            ),
-        )
-
-    # ── Write operations (all audit-logged) ───────────────────────────────────
+    # ── Write operations (audit-logged) ───────────────────────────────────────
 
     async def transfer_item(
         self,
@@ -133,72 +132,3 @@ class BungieService:
         }
         await self._post("/Destiny2/Actions/Items/TransferItem/", body)
         self._audit.log("transfer_item", body)
-
-    async def equip_item(
-        self, instance_id: str, character_id: str, membership_type: int
-    ) -> None:
-        body = {
-            "itemId": instance_id,
-            "characterId": character_id,
-            "membershipType": membership_type,
-        }
-        await self._post("/Destiny2/Actions/Items/EquipItem/", body)
-        self._audit.log("equip_item", body)
-
-    async def equip_items(
-        self, instance_ids: list[str], character_id: str, membership_type: int
-    ) -> list[dict[str, Any]]:
-        """Returns per-item equip results: [{itemInstanceId, equipStatus}, ...]
-        where equipStatus 1 means success."""
-        body = {
-            "itemIds": instance_ids,
-            "characterId": character_id,
-            "membershipType": membership_type,
-        }
-        response = await self._post("/Destiny2/Actions/Items/EquipItems/", body)
-        self._audit.log("equip_items", body)
-        results: list[dict[str, Any]] = response.get("equipResults", [])
-        return results
-
-    async def snapshot_loadout(
-        self,
-        loadout_index: int,
-        character_id: str,
-        membership_type: int,
-        name_hash: int,
-        icon_hash: int,
-        color_hash: int,
-    ) -> None:
-        """Save the character's currently equipped items into a loadout slot."""
-        body = {
-            "loadoutIndex": loadout_index,
-            "characterId": character_id,
-            "membershipType": membership_type,
-            "nameHash": name_hash,
-            "iconHash": icon_hash,
-            "colorHash": color_hash,
-        }
-        await self._post("/Destiny2/Actions/Loadouts/SnapshotLoadout/", body)
-        self._audit.log("snapshot_loadout", body)
-
-    async def equip_loadout(
-        self, loadout_index: int, character_id: str, membership_type: int
-    ) -> None:
-        body = {
-            "loadoutIndex": loadout_index,
-            "characterId": character_id,
-            "membershipType": membership_type,
-        }
-        await self._post("/Destiny2/Actions/Loadouts/EquipLoadout/", body)
-        self._audit.log("equip_loadout", body)
-
-    async def clear_loadout(
-        self, loadout_index: int, character_id: str, membership_type: int
-    ) -> None:
-        body = {
-            "loadoutIndex": loadout_index,
-            "characterId": character_id,
-            "membershipType": membership_type,
-        }
-        await self._post("/Destiny2/Actions/Loadouts/ClearLoadout/", body)
-        self._audit.log("clear_loadout", body)

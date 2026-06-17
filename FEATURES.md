@@ -1,0 +1,97 @@
+# GhostGPT — Feature Roadmap
+
+Working checklist of what we want to build. This is a living document — reorder,
+re-scope, add, and check things off as we go. `CLAUDE.md` remains the authority on
+*how* things are built (architecture, the LLM-is-not-the-optimizer rule, the
+service-isolation rule). This file tracks *what* we build and *in what order*.
+
+Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
+
+---
+
+## Phase 0 — Project Foundation
+- [x] Package skeleton (`ghostgpt/` package, `pyproject.toml`, dependencies)
+- [x] Config layer (`pydantic-settings`, `.env.example`, secrets handling)
+- [~] Logging setup (audit trail in place; no general app logging yet)
+- [x] Test harness (pytest) + CI-ready layout
+- [x] CLI entry point for local testing without a frontend
+
+## Phase 1 — Inventory Assistant (read-only)
+- [x] Bungie OAuth 2.0 login flow
+- [x] `BungieService` layer (all API calls isolated, mockable, DI-friendly)
+- [~] Manifest fetch + cache (item names/types cached; stats/perk tables not yet)
+- [x] Character retrieval (class, power, id) — stats/subclass/loadouts later
+- [x] Inventory + vault retrieval (equipped + unequipped)
+- [x] Item search — "Where is my Fatebringer?"
+- [~] Filtered queries (name/type filters done; "duplicates"/element later)
+- [x] LLM agent skeleton (assistant ⇄ tools loop)
+
+## Phase 2 — Inventory Actions (write)
+- [~] Transfer items — **remove to vault done** (`remove_item`, `remove_all_items`);
+      character ↔ character not yet
+- [ ] Equip single item
+- [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
+- [x] Surface planned multi-transfer actions to the user before executing
+      (bulk removal previews + confirm gate)
+- [ ] Basic character management
+
+## Phase 3 — Loadout Management
+- [ ] Create and save loadouts
+- [ ] View current loadouts
+- [ ] Equip / apply a saved loadout
+- [ ] Loadout snapshot persistence
+
+## Phase 4 — Build Generation
+- [ ] `BuildRequest` schema (Pydantic) produced by the LLM
+- [ ] Deterministic build engine (no LLM dependency):
+  - [ ] `armor_search` — filter/rank armor from inventory
+  - [ ] `stat_calculator` — Armor 3.0 stats (six stats, archetypes, masterwork, tuning)
+  - [ ] `mod_allocator` — assign mods within energy limits
+  - [ ] `constraints` — enforce mod/armor rules
+  - [ ] `scorer` — score a complete build
+  - [ ] `optimizer` — enumerate + rank candidate builds
+- [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
+- [ ] LLM explanation layer for ranked results
+- [ ] End-to-end: natural language prompt → full equipment automation
+
+## Orchestration (cross-cutting, per CLAUDE.md)
+- [ ] LangGraph graph with named nodes (intent_analysis, inventory_retrieval,
+      character_retrieval, build_request_generation, build_optimization,
+      recommendation_generation, equipment_transfer, loadout_creation, loadout_equip)
+- [ ] Strongly-typed Pydantic graph state
+
+## Infrastructure
+- [ ] PostgreSQL (audit trail, persisted loadouts)
+- [ ] Redis (session / cache)
+- [ ] FastAPI backend
+- [ ] React + TypeScript frontend
+- [ ] Docker / Docker Compose
+
+---
+
+## Backlog — Future Vision (not yet scoped)
+- [ ] Weekly meta awareness (parse TWAB + community sources)
+- [ ] Artifact perk recommendations by activity
+- [ ] Raid / dungeon-specific build presets
+- [ ] PvP builds with map/mode awareness
+- [ ] Usage analytics (most-used weapons, build performance)
+- [ ] Weapon roll / god-roll scoring
+- [ ] Vault cleanup recommendations (duplicates, low-roll flagging)
+- [ ] Build sharing (shareable URLs, community templates)
+- [ ] Team composition recommendations
+- [ ] Seasonal mod awareness
+
+---
+
+## Now / Next / Notes
+> Use this section to tell me what to build right now. I'll work top-down from
+> whatever you put here.
+
+**Building now:**
+-
+
+**Up next:**
+-
+
+**Notes / changes:**
+-
