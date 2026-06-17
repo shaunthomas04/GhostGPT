@@ -1,16 +1,15 @@
-"""Bungie OAuth flow for the CLI.
+"""Bungie OAuth flow for the terminal.
 
-Bungie requires an HTTPS redirect URL, so this module spins up a local HTTPS
-server on port 7777 using a self-signed certificate (generated once with the
-system `openssl`). The browser will warn about the certificate — that's
-expected; proceed past it. If the local server can't run or times out, the
-flow falls back to pasting the redirected URL manually.
+Bungie requires an HTTPS redirect URL, so this spins up a local HTTPS server on
+port 7777 using a self-signed certificate (generated once via the system
+`openssl`). The browser warns about the certificate — that's expected; proceed
+past it. If the local server can't run, the flow falls back to pasting the
+redirected URL manually.
 
-Tokens are persisted to ~/.ghostgpt/tokens.json.
+Tokens are persisted under the GhostGPT home directory.
 """
 
 import http.server
-import json
 import secrets
 import shutil
 import ssl
@@ -24,23 +23,36 @@ from typing import Any
 
 import httpx
 
-GHOSTGPT_HOME = Path.home() / ".ghostgpt"
-TOKEN_FILE = GHOSTGPT_HOME / "tokens.json"
-TLS_DIR = GHOSTGPT_HOME / "tls"
+from ghostgpt.config import settings
+
 BUNGIE_AUTH_URL = "https://www.bungie.net/en/OAuth/Authorize"
 BUNGIE_TOKEN_URL = "https://www.bungie.net/platform/app/oauth/token/"
 CALLBACK_PORT = 7777
 
 
+def _token_file() -> Path:
+    return settings.ghostgpt_home / "tokens.json"
+
+
+def _tls_dir() -> Path:
+    return settings.ghostgpt_home / "tls"
+
+
 def load_tokens() -> dict[str, Any] | None:
-    if TOKEN_FILE.exists():
-        return json.loads(TOKEN_FILE.read_text())
+    path = _token_file()
+    if path.exists():
+        import json
+
+        return json.loads(path.read_text())
     return None
 
 
 def save_tokens(tokens: dict[str, Any]) -> None:
-    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(json.dumps(tokens, indent=2))
+    import json
+
+    path = _token_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(tokens, indent=2))
 
 
 def is_token_expired(tokens: dict[str, Any]) -> bool:
@@ -48,8 +60,6 @@ def is_token_expired(tokens: dict[str, Any]) -> bool:
 
 
 async def refresh_access_token(tokens: dict[str, Any]) -> dict[str, Any]:
-    from ghostgpt.config import settings
-
     async with httpx.AsyncClient() as client:
         r = await client.post(
             BUNGIE_TOKEN_URL,
@@ -72,12 +82,11 @@ async def refresh_access_token(tokens: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tls_context() -> ssl.SSLContext | None:
-    """Self-signed cert for https://localhost — generated once via openssl."""
-    cert, key = TLS_DIR / "cert.pem", TLS_DIR / "key.pem"
+    cert, key = _tls_dir() / "cert.pem", _tls_dir() / "key.pem"
     if not (cert.exists() and key.exists()):
         if shutil.which("openssl") is None:
             return None
-        TLS_DIR.mkdir(parents=True, exist_ok=True)
+        _tls_dir().mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
             [
                 "openssl", "req", "-x509", "-newkey", "rsa:2048",
@@ -94,7 +103,6 @@ def _tls_context() -> ssl.SSLContext | None:
 
 
 def _wait_for_oauth_code(expected_state: str, timeout: float = 180.0) -> str | None:
-    """Serve the HTTPS callback and block until the code arrives (or timeout)."""
     tls = _tls_context()
     if tls is None:
         return None
@@ -122,7 +130,7 @@ def _wait_for_oauth_code(expected_state: str, timeout: float = 180.0) -> str | N
                 self.end_headers()
 
         def log_message(self, *args: object) -> None:
-            pass  # silence access logs
+            pass
 
     try:
         server = http.server.HTTPServer(("localhost", CALLBACK_PORT), _Handler)
@@ -141,8 +149,7 @@ def _manual_code_entry(expected_state: str) -> str:
     print(
         "\nCouldn't capture the redirect automatically.\n"
         "After authorizing, your browser was sent to a localhost URL (it may show\n"
-        "an error page — that's fine). Copy the FULL URL from the address bar and\n"
-        "paste it here."
+        "an error page — that's fine). Copy the FULL URL and paste it here."
     )
     pasted = input("Redirect URL: ").strip()
     params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(pasted).query))
@@ -154,10 +161,9 @@ def _manual_code_entry(expected_state: str) -> str:
 
 
 async def authenticate() -> dict[str, Any]:
-    """Full OAuth dance. Opens the browser, captures the callback (or accepts a
-    pasted redirect URL), exchanges the code, and resolves the Destiny membership."""
+    """Full OAuth dance: open browser, capture callback, exchange code, resolve
+    the Destiny membership."""
     from ghostgpt.bungie_service import BungieService
-    from ghostgpt.config import settings
 
     state = secrets.token_hex(16)
     auth_url = (
@@ -170,8 +176,8 @@ async def authenticate() -> dict[str, Any]:
     print("\nOpening Bungie login in your browser...")
     print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
     print(
-        "Note: after authorizing, the browser may warn about a self-signed\n"
-        "localhost certificate — choose Advanced → Proceed."
+        "Note: the browser may warn about a self-signed localhost certificate —\n"
+        "choose Advanced -> Proceed."
     )
     webbrowser.open(auth_url)
 
@@ -197,13 +203,11 @@ async def authenticate() -> dict[str, Any]:
         "expires_at": int(time.time()) + token_data["expires_in"],
     }
 
-    # Resolve Destiny membership
     async with BungieService(tokens["access_token"], settings.bungie_api_key) as service:
         memberships_response = await service.get_memberships()
 
     all_memberships = memberships_response.get("destinyMemberships", [])
     primary_id = memberships_response.get("primaryMembershipId")
-
     membership = None
     if primary_id:
         membership = next((m for m in all_memberships if m["membershipId"] == primary_id), None)

@@ -8,7 +8,12 @@
       "WebSearch",
       "WebFetch(domain:shatteredvault.com)",
       "WebFetch(domain:www.thegamer.com)",
-      "WebFetch(domain:www.bungie.net)"
+      "WebFetch(domain:www.bungie.net)",
+      "Bash(.venv/bin/python *)",
+      "Bash(git restore *)",
+      "Bash(git add *)",
+      "Bash(git commit -q -m ' *)",
+      "Bash(git push *)"
     ]
   }
 }

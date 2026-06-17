@@ -1,9 +1,9 @@
-"""Audit logging for all Bungie write actions (CLAUDE.md requirement).
+"""Audit logging for every Bungie write action (CLAUDE.md requirement).
 
-The production design calls for PostgreSQL; the CLI ships with a JSONL file
-logger behind the same interface so the storage backend can be swapped
-(e.g. for a Postgres-backed logger in the FastAPI deployment) without
-touching the service layer.
+The production design calls for PostgreSQL; the CLI ships a JSONL file logger
+behind the same `AuditLogger` Protocol so the backend can be swapped (e.g. a
+Postgres logger in a future FastAPI deployment) without touching the service
+layer.
 """
 
 import json
@@ -11,15 +11,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-DEFAULT_AUDIT_PATH = Path.home() / ".ghostgpt" / "audit.log"
-
 
 class AuditLogger(Protocol):
     def log(self, action: str, details: dict[str, Any]) -> None: ...
 
 
 class JsonlAuditLogger:
-    def __init__(self, path: Path = DEFAULT_AUDIT_PATH) -> None:
+    """Append-only JSONL audit trail on disk."""
+
+    def __init__(self, path: Path) -> None:
         self._path = path
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -34,7 +34,7 @@ class JsonlAuditLogger:
 
 
 class NullAuditLogger:
-    """For read-only contexts and tests."""
+    """No-op logger for read-only contexts and tests."""
 
     def log(self, action: str, details: dict[str, Any]) -> None:
         return None
