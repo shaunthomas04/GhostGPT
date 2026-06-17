@@ -9,7 +9,7 @@ items. Equipped items cannot be transferred at all, so they are always skipped.
 Node mapping (CLAUDE.md):
   character_retrieval → get_characters
   inventory_retrieval → list_inventory / list_vault / search_item
-  equipment_transfer  → remove_item / remove_all_items
+  equipment_transfer  → remove_item / remove_all_items / move_item
 """
 
 import asyncio
@@ -22,15 +22,20 @@ from ghostgpt.bungie_service import BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.inventory import (
     VAULT,
+    CharacterInfo,
     IndexedItem,
     SessionContext,
-    character_by_class,
     refresh_profile,
 )
 from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
 
 _MAX_LIST_LINES = 120
-_FUZZY_CUTOFF = 0.5  # difflib ratio floor when guessing a misheard/mistyped name
+_FUZZY_CUTOFF = 0.5   # difflib floor when guessing a misheard/mistyped item or class
+_PERK_CUTOFF = 0.6    # slightly stricter for perks (more, shorter candidates)
+
+# Bungie signals a full destination either by error code or message text.
+_NO_ROOM_CODES = {1642}  # PlatformErrorCodes.DestinyNoRoomInDestination
+_NO_ROOM_HINTS = ("no room", "no spaces", "no space")
 
 _CATEGORY_TYPES: dict[str, set[int]] = {
     "armor": {ITEM_TYPE_ARMOR},
@@ -42,8 +47,9 @@ _CATEGORY_TYPES: dict[str, set[int]] = {
 
 def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     """Best-effort match of a (possibly mistyped or voice-transcribed) query to an
-    item the Guardian actually owns. Tiers: exact name → substring → closest fuzzy
-    match. Returns the canonical owned name, or None if nothing is close."""
+    item the Guardian actually owns — works the same for weapons and armor. Tiers:
+    exact name → substring → closest fuzzy match. Returns the canonical owned name,
+    or None if nothing is close."""
     term = query.strip().casefold()
     if not term:
         return None
@@ -63,6 +69,32 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     return norm_to_name[best[0]] if best else None
 
 
+def _resolve_class(ctx: SessionContext, query: str) -> CharacterInfo | None:
+    """Fuzzy-match a class name ("titn" → titan) to one of the Guardian's
+    characters. Exact → substring → closest fuzzy match."""
+    q = query.strip().casefold()
+    if not q:
+        return None
+    by_name = {c.class_name: c for c in ctx.characters.values()}
+    if q in by_name:
+        return by_name[q]
+    subs = [name for name in by_name if q in name or name in q]
+    if len(subs) == 1:
+        return by_name[subs[0]]
+    best = difflib.get_close_matches(q, list(by_name), n=1, cutoff=_FUZZY_CUTOFF)
+    return by_name[best[0]] if best else None
+
+
+def _perk_matches(perk_term: str, perks: list[str]) -> bool:
+    """True if a (possibly garbled) perk query matches any socketed perk name,
+    by substring or fuzzy similarity."""
+    if not perk_term:
+        return True
+    if any(perk_term in p for p in perks):
+        return True
+    return bool(difflib.get_close_matches(perk_term, perks, n=1, cutoff=_PERK_CUTOFF))
+
+
 def _location_label(ctx: SessionContext, location: str) -> str:
     if location == VAULT:
         return "Vault"
@@ -79,16 +111,26 @@ def _item_line(ctx: SessionContext, entry: IndexedItem) -> str:
     )
 
 
-async def _transfer_to_vault(ctx: SessionContext, entry: IndexedItem) -> None:
-    """Move one item to the vault, honoring Bungie throttle requests with retry."""
+def _is_no_room(exc: BungieAPIError) -> bool:
+    """Whether a transfer failed because the destination (vault/character) is full."""
+    if exc.status in _NO_ROOM_CODES:
+        return True
+    message = str(exc).casefold()
+    return any(hint in message for hint in _NO_ROOM_HINTS)
+
+
+async def _transfer(
+    ctx: SessionContext, entry: IndexedItem, character_id: str, to_vault: bool
+) -> None:
+    """One TransferItem call, honoring Bungie throttle requests with retry."""
     for attempt in range(settings.transfer_max_retries + 1):
         try:
             await ctx.service.transfer_item(
                 entry.item_hash,
                 entry.instance_id,
-                entry.location,
+                character_id,
                 ctx.membership_type,
-                to_vault=True,
+                to_vault=to_vault,
             )
             return
         except BungieAPIError as exc:
@@ -99,24 +141,45 @@ async def _transfer_to_vault(ctx: SessionContext, entry: IndexedItem) -> None:
             raise
 
 
-async def _move_many_to_vault(
-    ctx: SessionContext, entries: list[IndexedItem]
-) -> tuple[list[str], list[str]]:
-    """Transfer many items to the vault, pacing between calls to respect rate
-    limits. Returns (moved names, "name: reason" failures)."""
+async def _relocate(ctx: SessionContext, entry: IndexedItem, dest: str) -> None:
+    """Move one item to `dest` (VAULT or a character_id), routing character →
+    character through the vault as Bungie requires. Updates the index in place."""
+    if entry.location == dest:
+        return
+    if dest == VAULT:
+        await _transfer(ctx, entry, entry.location, to_vault=True)
+        entry.location = VAULT
+        return
+    # Destination is a character: ensure the item is in the vault, then pull it.
+    if entry.location != VAULT:
+        await _transfer(ctx, entry, entry.location, to_vault=True)
+        entry.location = VAULT
+    await _transfer(ctx, entry, dest, to_vault=False)
+    entry.location = dest
+
+
+async def _move_many(
+    ctx: SessionContext, entries: list[IndexedItem], dest: str
+) -> tuple[list[str], list[str], bool]:
+    """Relocate many items to `dest`, pacing between calls to respect rate limits.
+    Stops early if the destination fills up. Returns (moved names, failures,
+    destination_full)."""
     moved: list[str] = []
     failed: list[str] = []
-    for i, entry in enumerate(entries):
-        if i > 0:
+    paced = False
+    for entry in entries:
+        if paced:
             await asyncio.sleep(settings.transfer_delay_seconds)
+        paced = True
         try:
-            await _transfer_to_vault(ctx, entry)
-            entry.location = VAULT
+            await _relocate(ctx, entry, dest)
             entry.equipped = False
             moved.append(entry.name)
         except BungieAPIError as exc:
+            if _is_no_room(exc):
+                return moved, failed, True
             failed.append(f"{entry.name}: {exc}")
-    return moved, failed
+    return moved, failed, False
 
 
 def create_tools(ctx: SessionContext) -> list[Any]:
@@ -150,10 +213,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         item name or type. Without a filter, only weapons and armor are shown."""
         await refresh_profile(ctx)
         term = filter_term.strip().casefold()
-        wanted = character_class.strip().casefold()
+        target_id = ""
+        if character_class.strip():
+            char = _resolve_class(ctx, character_class)
+            if char is None:
+                return f"No character matching '{character_class}' found."
+            target_id = char.character_id
         lines: list[str] = []
         for char in ctx.characters.values():
-            if wanted and char.class_name != wanted:
+            if target_id and char.character_id != target_id:
                 continue
             entries = [e for e in ctx.item_index.values() if e.location == char.character_id]
             if term:
@@ -208,7 +276,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         matches = [e for e in ctx.item_index.values() if e.name == resolved]
         if perk_term:
-            matches = [e for e in matches if any(perk_term in p for p in e.perks)]
+            matches = [e for e in matches if _perk_matches(perk_term, e.perks)]
             if not matches:
                 return f"Found {resolved}{guess}, but none with a perk matching '{perk}'."
 
@@ -218,11 +286,13 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         parts: list[str] = []
         if movable:
-            moved, failed = await _move_many_to_vault(ctx, movable)
+            moved, failed, vault_full = await _move_many(ctx, movable, VAULT)
             if moved:
                 parts.append(f"Moved {len(moved)} {resolved}{guess} to the vault.")
             if failed:
                 parts.append("Failed: " + "; ".join(failed))
+            if vault_full:
+                parts.append("Your vault is full — free up space and try again.")
         if equipped:
             parts.append(
                 f"Skipped {len(equipped)} equipped {resolved} (equip something else first to move "
@@ -247,9 +317,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         await refresh_profile(ctx)
 
         if character_class:
-            char = character_by_class(ctx, character_class)
+            char = _resolve_class(ctx, character_class)
             if char is None:
-                return f"No {character_class} character found."
+                return f"No character matching '{character_class}' found."
             locations = {char.character_id}
             scope_label = f"your {char.class_name.title()}"
         else:
@@ -265,11 +335,65 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             return f"No unequipped {cat} items found on {scope_label} to move."
 
         candidates.sort(key=lambda e: e.name)
-        moved, failed = await _move_many_to_vault(ctx, candidates)
+        moved, failed, vault_full = await _move_many(ctx, candidates, VAULT)
         parts = [f"Moved {len(moved)} {cat} item(s) from {scope_label} to the vault."]
         if failed:
             parts.append(f"{len(failed)} failed: " + "; ".join(failed))
+        if vault_full:
+            parts.append("Your vault filled up before finishing — free up space and try again.")
         return " ".join(parts)
+
+    @tool
+    async def move_item(name: str, destination: str, perk: str = "") -> str:
+        """Move an item to a character or the vault. `destination` is "titan",
+        "hunter", "warlock", or "vault" (class names are matched fuzzily). Name
+        matching is tolerant of typos/voice-to-text and works for weapons and
+        armor alike; pass `perk` to narrow to one roll. Moves EVERY matching
+        unequipped copy. Character-to-character moves route through the vault.
+        Equipped items are skipped (Bungie can't transfer equipped gear)."""
+        await refresh_profile(ctx)
+        perk_term = perk.strip().casefold()
+
+        resolved = _resolve_item_name(ctx, name)
+        if resolved is None:
+            return f"Couldn't find anything resembling '{name}' on your characters or in the vault."
+        guess = "" if resolved.casefold() == name.strip().casefold() else f" (best match for '{name}')"
+
+        if destination.strip().casefold() == "vault":
+            dest_id, dest_label = VAULT, "the vault"
+        else:
+            target = _resolve_class(ctx, destination)
+            if target is None:
+                return f"No destination matching '{destination}'. Try titan, hunter, warlock, or vault."
+            dest_id, dest_label = target.character_id, f"your {target.class_name.title()}"
+
+        matches = [e for e in ctx.item_index.values() if e.name == resolved]
+        if perk_term:
+            matches = [e for e in matches if _perk_matches(perk_term, e.perks)]
+            if not matches:
+                return f"Found {resolved}{guess}, but none with a perk matching '{perk}'."
+
+        equipped = [e for e in matches if e.equipped]
+        already_there = [e for e in matches if not e.equipped and e.location == dest_id]
+        movable = [e for e in matches if not e.equipped and e.location != dest_id]
+
+        parts: list[str] = []
+        if movable:
+            moved, failed, full = await _move_many(ctx, movable, dest_id)
+            if moved:
+                parts.append(f"Moved {len(moved)} {resolved}{guess} to {dest_label}.")
+            if failed:
+                parts.append("Failed: " + "; ".join(failed))
+            if full:
+                parts.append(f"{dest_label.capitalize()} is full — free up space and try again.")
+        if equipped:
+            parts.append(
+                f"Skipped {len(equipped)} equipped {resolved} (equip something else first to move "
+                f"{'them' if len(equipped) > 1 else 'it'})."
+            )
+        if already_there and not movable:
+            parts.append(f"{resolved}{guess}: already on {dest_label} ({len(already_there)}).")
+        return " ".join(parts) or "Nothing to move."
 
     return [
         get_characters,
@@ -278,4 +402,5 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         list_vault,
         remove_item,
         remove_all_items,
+        move_item,
     ]

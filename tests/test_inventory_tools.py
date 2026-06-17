@@ -18,6 +18,7 @@ from ghostgpt.tools import create_tools
 # Item-definition hashes used in the fixture profile.
 FATEBRINGER = 100  # weapon (itemType 3)
 HELMET = 200       # armor  (itemType 2)
+MESSENGER = 300    # weapon (itemType 3)
 EXPLOSIVE_PAYLOAD = 900
 OUTLAW = 901
 
@@ -27,6 +28,7 @@ class StubManifest:
         self._items = {
             FATEBRINGER: ItemDef("Fatebringer", 3, "Hand Cannon", 4, 3, 1234),
             HELMET: ItemDef("Cool Helm", 2, "Helmet", 4, 0, 5678),
+            MESSENGER: ItemDef("The Messenger", 3, "Pulse Rifle", 4, 3, 1234),
         }
         self._plugs = {EXPLOSIVE_PAYLOAD: "Explosive Payload", OUTLAW: "Outlaw"}
 
@@ -41,10 +43,16 @@ class StubManifest:
 
 
 class StubService:
-    def __init__(self, profile: dict[str, Any], throttle_first: bool = False) -> None:
+    def __init__(
+        self,
+        profile: dict[str, Any],
+        throttle_first: bool = False,
+        no_room: bool = False,
+    ) -> None:
         self._profile = profile
         self.transfers: list[str] = []
         self._throttle_remaining = 1 if throttle_first else 0
+        self._no_room = no_room
 
     async def get_profile(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return self._profile
@@ -61,6 +69,8 @@ class StubService:
         if self._throttle_remaining > 0:
             self._throttle_remaining -= 1
             raise BungieAPIError(429, "throttled", throttle_seconds=0.01)
+        if self._no_room:
+            raise BungieAPIError(1642, "There are no spaces remaining in that inventory.")
         self.transfers.append(instance_id)
 
 
@@ -101,6 +111,27 @@ def _profile() -> dict[str, Any]:
                 }
             }
         },
+    }
+
+
+def _two_char_profile() -> dict[str, Any]:
+    """A Hunter (char_h) holding The Messenger, plus an empty Warlock (char_w)."""
+    return {
+        "characters": {
+            "data": {
+                "char_h": {"classType": 1, "light": 2000},
+                "char_w": {"classType": 2, "light": 2000},
+            }
+        },
+        "profileInventory": {"data": {"items": []}},
+        "characterInventories": {
+            "data": {
+                "char_h": {"items": [_item(MESSENGER, "msg_hunter")]},
+                "char_w": {"items": []},
+            }
+        },
+        "characterEquipment": {"data": {"char_h": {"items": []}, "char_w": {"items": []}}},
+        "itemComponents": {"sockets": {"data": {}}},
     }
 
 
@@ -185,6 +216,54 @@ async def test_remove_all_weapons_executes_immediately() -> None:
 
     # Both unequipped character Fatebringers move (vault + equipped excluded).
     assert sorted(service.transfers) == ["fb_ep", "fb_outlaw"]
+
+
+async def test_remove_item_fuzzy_perk() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    # Garbled perk name still resolves to "Explosive Payload".
+    result = await tools["remove_item"].ainvoke(
+        {"name": "Fatebringer", "perk": "explosiv payload"}
+    )
+
+    assert service.transfers == ["fb_ep"]
+    assert "Moved 1" in result
+
+
+async def test_remove_item_vault_full_is_surfaced() -> None:
+    service = StubService(_profile(), no_room=True)
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke({"name": "Fatebringer"})
+
+    assert service.transfers == []  # the no-room transfer is not recorded
+    assert "vault is full" in result.lower()
+
+
+async def test_move_item_vault_to_character() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "titan"})
+
+    # Only the vaulted Fatebringer isn't already on the Titan (and isn't equipped).
+    assert service.transfers == ["fb_vault"]
+    assert "Moved 1" in result
+    assert "Titan" in result
+
+
+async def test_move_item_character_to_character_routes_via_vault() -> None:
+    service = StubService(_two_char_profile())
+    tools = _tools(service)
+
+    result = await tools["move_item"].ainvoke(
+        {"name": "The Messenger", "destination": "warlock"}
+    )
+
+    # Hunter -> vault -> Warlock is two TransferItem calls for the same instance.
+    assert service.transfers == ["msg_hunter", "msg_hunter"]
+    assert "Moved 1" in result
 
 
 async def test_throttle_is_retried() -> None:

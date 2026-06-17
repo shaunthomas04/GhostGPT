@@ -27,8 +27,9 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] LLM agent skeleton (assistant ⇄ tools loop)
 
 ## Phase 2 — Inventory Actions (write)
-- [~] Transfer items — **remove to vault done** (`remove_item`, `remove_all_items`);
-      character ↔ character not yet
+- [x] Transfer items (character ↔ vault, character ↔ character) — `remove_item`,
+      `remove_all_items`, `move_item`; fuzzy name/perk/class matching;
+      vault-/character-full handled
 - [ ] Equip single item
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
 - [x] Surface planned multi-transfer actions to the user before executing
