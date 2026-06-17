@@ -20,7 +20,8 @@ COMPONENT_PROFILE_INVENTORY = 102      # the vault
 COMPONENT_CHARACTERS = 200             # class, power, stats
 COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
 COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
-COMPONENT_ITEM_SOCKETS = 305           # socketed perks/mods (for perk matching)
+COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
+COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
 
 PROFILE_COMPONENTS = [
     COMPONENT_PROFILE_INVENTORY,
@@ -28,6 +29,7 @@ PROFILE_COMPONENTS = [
     COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTER_EQUIPMENT,
     COMPONENT_ITEM_SOCKETS,
+    COMPONENT_ITEM_REUSABLE_PLUGS,
 ]
 
 

@@ -33,7 +33,7 @@ class IndexedItem:
     item_type: int
     item_type_name: str
     tier_name: str
-    perks: list[str]  # socketed plug/perk names, lowercased
+    perks: list[str]  # all selectable perk/plug names (both columns), lowercased
 
 
 @dataclass
@@ -68,15 +68,25 @@ async def refresh_profile(ctx: SessionContext) -> dict[str, Any]:
             light=char.get("light", 0),
         )
 
-    sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+    item_components = raw.get("itemComponents", {})
+    sockets_data = item_components.get("sockets", {}).get("data", {})
+    reusable_data = item_components.get("reusablePlugs", {}).get("data", {})
 
     def perks_for(instance_id: str) -> list[str]:
-        names: list[str] = []
+        """Every perk/plug this specific item can show — the currently-socketed
+        plug in each socket PLUS all selectable options in both columns. Lets the
+        user identify an exact roll by listing several perks."""
+        names: set[str] = set()
         for socket in sockets_data.get(instance_id, {}).get("sockets", []):
             plug_hash = socket.get("plugHash")
             if plug_hash and socket.get("isVisible", True):
-                names.append(ctx.manifest.item_name(plug_hash).casefold())
-        return names
+                names.add(ctx.manifest.item_name(plug_hash).casefold())
+        for plugs in reusable_data.get(instance_id, {}).get("plugs", {}).values():
+            for plug in plugs:
+                plug_hash = plug.get("plugItemHash")
+                if plug_hash:
+                    names.add(ctx.manifest.item_name(plug_hash).casefold())
+        return sorted(names)
 
     ctx.item_index = {}
 

@@ -21,6 +21,8 @@ HELMET = 200       # armor  (itemType 2)
 MESSENGER = 300    # weapon (itemType 3)
 EXPLOSIVE_PAYLOAD = 900
 OUTLAW = 901
+CORKSCREW = 902
+FIREFLY = 903
 
 
 class StubManifest:
@@ -30,7 +32,12 @@ class StubManifest:
             HELMET: ItemDef("Cool Helm", 2, "Helmet", 4, 0, 5678),
             MESSENGER: ItemDef("The Messenger", 3, "Pulse Rifle", 4, 3, 1234),
         }
-        self._plugs = {EXPLOSIVE_PAYLOAD: "Explosive Payload", OUTLAW: "Outlaw"}
+        self._plugs = {
+            EXPLOSIVE_PAYLOAD: "Explosive Payload",
+            OUTLAW: "Outlaw",
+            CORKSCREW: "Corkscrew Rifling",
+            FIREFLY: "Firefly",
+        }
 
     def item(self, item_hash: int) -> ItemDef | None:
         return self._items.get(item_hash)
@@ -109,7 +116,19 @@ def _profile() -> dict[str, Any]:
                     "fb_ep": {"sockets": [{"plugHash": EXPLOSIVE_PAYLOAD, "isVisible": True}]},
                     "fb_outlaw": {"sockets": [{"plugHash": OUTLAW, "isVisible": True}]},
                 }
-            }
+            },
+            # Reusable plugs expose every selectable perk in both columns; only
+            # fb_ep carries the full roll (barrel + extra trait options).
+            "reusablePlugs": {
+                "data": {
+                    "fb_ep": {
+                        "plugs": {
+                            "0": [{"plugItemHash": CORKSCREW}],
+                            "3": [{"plugItemHash": EXPLOSIVE_PAYLOAD}, {"plugItemHash": FIREFLY}],
+                        }
+                    }
+                }
+            },
         },
     }
 
@@ -249,7 +268,7 @@ async def test_move_item_vault_to_character() -> None:
 
     # Only the vaulted Fatebringer isn't already on the Titan (and isn't equipped).
     assert service.transfers == ["fb_vault"]
-    assert "Moved 1" in result
+    assert "Fatebringer" in result
     assert "Titan" in result
 
 
@@ -263,7 +282,53 @@ async def test_move_item_character_to_character_routes_via_vault() -> None:
 
     # Hunter -> vault -> Warlock is two TransferItem calls for the same instance.
     assert service.transfers == ["msg_hunter", "msg_hunter"]
-    assert "Moved 1" in result
+    assert "Messenger" in result
+
+
+async def test_move_item_moves_only_one_of_many() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    # Two unequipped Fatebringers sit on the Titan; moving to the vault takes one.
+    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "vault"})
+
+    assert len(service.transfers) == 1
+    assert "Moved Fatebringer" in result
+
+
+async def test_move_item_by_instance_id() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["move_item"].ainvoke(
+        {"destination": "titan", "instance_id": "fb_vault"}
+    )
+
+    assert service.transfers == ["fb_vault"]
+    assert "Titan" in result
+
+
+async def test_remove_item_by_instance_id() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke({"instance_id": "fb_ep"})
+
+    assert service.transfers == ["fb_ep"]
+    assert "vault" in result.lower()
+
+
+async def test_inspect_item_shows_full_perks_and_ids() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["inspect_item"].ainvoke({"name": "Fatebringer"})
+
+    # Both columns from the reusable plugs are surfaced for the precise roll.
+    assert "id:fb_ep" in result
+    assert "corkscrew rifling" in result.lower()
+    assert "firefly" in result.lower()
+    assert "explosive payload" in result.lower()
 
 
 async def test_throttle_is_retried() -> None:

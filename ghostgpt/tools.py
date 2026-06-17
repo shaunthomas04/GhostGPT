@@ -8,7 +8,7 @@ items. Equipped items cannot be transferred at all, so they are always skipped.
 
 Node mapping (CLAUDE.md):
   character_retrieval → get_characters
-  inventory_retrieval → list_inventory / list_vault / search_item
+  inventory_retrieval → list_inventory / list_vault / search_item / inspect_item
   equipment_transfer  → remove_item / remove_all_items / move_item
 """
 
@@ -257,16 +257,33 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return f"Vault ({len(entries)} matching items):\n" + "\n".join(lines)
 
     @tool
-    async def remove_item(name: str, perk: str = "") -> str:
-        """Remove an item by name — i.e. move it from a character to the vault.
-        Pass your best guess of the name; matching is tolerant of typos and
-        voice-to-text errors and resolves to the closest item the Guardian owns.
-        It then moves EVERY item with that name, so "Fatebringer" removes all
-        Fatebringers. If `perk` is given (e.g. "explosive payload"), only items
-        with a matching socketed perk are moved. Items already in the vault are
-        left alone; equipped items are skipped (Bungie can't transfer equipped
-        gear)."""
+    async def remove_item(name: str = "", perk: str = "", instance_id: str = "") -> str:
+        """Remove items to the vault. Pass `instance_id` (from inspect_item /
+        search_item) to remove exactly ONE specific copy. Otherwise pass `name`
+        (typo/voice tolerant) to move EVERY copy with that name — "Fatebringer"
+        removes all Fatebringers; add `perk` (e.g. "explosive payload") to narrow.
+        Items already in the vault are left alone; equipped items are skipped
+        (Bungie can't transfer equipped gear)."""
         await refresh_profile(ctx)
+
+        if instance_id.strip():
+            entry = ctx.item_index.get(instance_id.strip())
+            if entry is None:
+                return f"No item with id:{instance_id}. Use search_item or inspect_item first."
+            if entry.location == VAULT:
+                return f"{entry.name} is already in the vault."
+            if entry.equipped:
+                return f"{entry.name} is equipped — equip something else first to move it."
+            moved, failed, full = await _move_many(ctx, [entry], VAULT)
+            if full:
+                return "Your vault is full — free up space and try again."
+            if failed:
+                return "Failed: " + "; ".join(failed)
+            return f"Moved {entry.name} to the vault."
+
+        if not name.strip():
+            return "Tell me which item to remove (a name, or an instance_id)."
+
         perk_term = perk.strip().casefold()
 
         resolved = _resolve_item_name(ctx, name)
@@ -344,20 +361,38 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return " ".join(parts)
 
     @tool
-    async def move_item(name: str, destination: str, perk: str = "") -> str:
-        """Move an item to a character or the vault. `destination` is "titan",
-        "hunter", "warlock", or "vault" (class names are matched fuzzily). Name
-        matching is tolerant of typos/voice-to-text and works for weapons and
-        armor alike; pass `perk` to narrow to one roll. Moves EVERY matching
-        unequipped copy. Character-to-character moves route through the vault.
-        Equipped items are skipped (Bungie can't transfer equipped gear)."""
+    async def inspect_item(name: str) -> str:
+        """List every copy of an item the Guardian owns, each with its instance id,
+        location, and FULL perk/plug list (both columns). Use this to pinpoint the
+        exact roll a user described by several perks, then act on the chosen
+        instance id with move_item or remove_item (pass instance_id)."""
         await refresh_profile(ctx)
-        perk_term = perk.strip().casefold()
-
         resolved = _resolve_item_name(ctx, name)
         if resolved is None:
             return f"Couldn't find anything resembling '{name}' on your characters or in the vault."
-        guess = "" if resolved.casefold() == name.strip().casefold() else f" (best match for '{name}')"
+
+        entries = [e for e in ctx.item_index.values() if e.name == resolved]
+        entries.sort(key=lambda e: (e.location, e.instance_id))
+        plural = "copy" if len(entries) == 1 else "copies"
+        lines = [f"{resolved} — {len(entries)} {plural}:"]
+        for e in entries:
+            loc = _location_label(ctx, e.location) + (" [EQUIPPED]" if e.equipped else "")
+            perks = ", ".join(e.perks) if e.perks else "no perk data"
+            lines.append(f"  id:{e.instance_id} — {loc} — perks: {perks}")
+        return "\n".join(lines)
+
+    @tool
+    async def move_item(
+        destination: str, name: str = "", perk: str = "", instance_id: str = ""
+    ) -> str:
+        """Move ONE item to a character or the vault — use this to bring a specific
+        weapon/armor piece to a Guardian. `destination` is "titan", "hunter",
+        "warlock" (fuzzy), or "vault". To move a precisely identified roll, first
+        call inspect_item and pass its `instance_id`. Otherwise pass `name` (typo/
+        voice tolerant) with an optional `perk`, and the single best-matching copy
+        is moved. Character→character routes through the vault; equipped items
+        can't be moved."""
+        await refresh_profile(ctx)
 
         if destination.strip().casefold() == "vault":
             dest_id, dest_label = VAULT, "the vault"
@@ -367,37 +402,51 @@ def create_tools(ctx: SessionContext) -> list[Any]:
                 return f"No destination matching '{destination}'. Try titan, hunter, warlock, or vault."
             dest_id, dest_label = target.character_id, f"your {target.class_name.title()}"
 
-        matches = [e for e in ctx.item_index.values() if e.name == resolved]
-        if perk_term:
-            matches = [e for e in matches if _perk_matches(perk_term, e.perks)]
-            if not matches:
-                return f"Found {resolved}{guess}, but none with a perk matching '{perk}'."
+        if instance_id.strip():
+            chosen = ctx.item_index.get(instance_id.strip())
+            if chosen is None:
+                return f"No item with id:{instance_id}. Use inspect_item or search_item first."
+            guess = ""
+        else:
+            if not name.strip():
+                return "Tell me which item to move (a name, or an instance_id)."
+            resolved = _resolve_item_name(ctx, name)
+            if resolved is None:
+                return f"Couldn't find anything resembling '{name}' on your characters or in the vault."
+            guess = "" if resolved.casefold() == name.strip().casefold() else f" (best match for '{name}')"
+            perk_term = perk.strip().casefold()
+            candidates = [e for e in ctx.item_index.values() if e.name == resolved]
+            if perk_term:
+                candidates = [e for e in candidates if _perk_matches(perk_term, e.perks)]
+                if not candidates:
+                    return f"Found {resolved}{guess}, but none with a perk matching '{perk}'."
+            movable = [e for e in candidates if not e.equipped and e.location != dest_id]
+            if not movable:
+                if any(e.location == dest_id for e in candidates):
+                    return f"{resolved}{guess} is already on {dest_label}."
+                if all(e.equipped for e in candidates):
+                    return f"The only {resolved}{guess} is equipped — equip something else first."
+                return f"No movable {resolved}{guess} found."
+            # Prefer a vault copy (fewer hops); deterministic by instance id.
+            movable.sort(key=lambda e: (e.location != VAULT, e.instance_id))
+            chosen = movable[0]
 
-        equipped = [e for e in matches if e.equipped]
-        already_there = [e for e in matches if not e.equipped and e.location == dest_id]
-        movable = [e for e in matches if not e.equipped and e.location != dest_id]
+        if chosen.equipped:
+            return f"{chosen.name} is equipped — equip something else first to move it."
+        if chosen.location == dest_id:
+            return f"{chosen.name} is already on {dest_label}."
 
-        parts: list[str] = []
-        if movable:
-            moved, failed, full = await _move_many(ctx, movable, dest_id)
-            if moved:
-                parts.append(f"Moved {len(moved)} {resolved}{guess} to {dest_label}.")
-            if failed:
-                parts.append("Failed: " + "; ".join(failed))
-            if full:
-                parts.append(f"{dest_label.capitalize()} is full — free up space and try again.")
-        if equipped:
-            parts.append(
-                f"Skipped {len(equipped)} equipped {resolved} (equip something else first to move "
-                f"{'them' if len(equipped) > 1 else 'it'})."
-            )
-        if already_there and not movable:
-            parts.append(f"{resolved}{guess}: already on {dest_label} ({len(already_there)}).")
-        return " ".join(parts) or "Nothing to move."
+        _moved, failed, full = await _move_many(ctx, [chosen], dest_id)
+        if full:
+            return f"{dest_label[0].upper() + dest_label[1:]} is full — free up space and try again."
+        if failed:
+            return "Failed: " + "; ".join(failed)
+        return f"Moved {chosen.name}{guess} to {dest_label}."
 
     return [
         get_characters,
         search_item,
+        inspect_item,
         list_inventory,
         list_vault,
         remove_item,

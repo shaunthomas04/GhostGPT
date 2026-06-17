@@ -35,14 +35,19 @@ Rules:
   garbled. Don't ask them to clarify — pass your best guess of the name to
   remove_item; it resolves to the closest item they actually own. If your guess
   was off, the tool tells you what it matched — relay that.
-- remove_item matches the whole name, so "Fatebringer" moves every Fatebringer;
-  pass `perk` to narrow to one roll (e.g. "explosive payload"). Name and perk
-  matching are both fuzzy.
+- remove_item (to the vault) matches the whole name, so "Fatebringer" removes
+  EVERY Fatebringer; pass `perk` to narrow. Name and perk matching are fuzzy.
+- move_item brings ONE item to a character ("move Gjallarhorn to my Titan",
+  "send my helmet to my Hunter"); destination can also be "vault". It moves a
+  single best-matching copy, not all of them.
+- When the user pinpoints a weapon by several perks (across both columns, e.g.
+  "Fatebringer with corkscrew rifling, extended mag, explosive payload, firefly"),
+  call inspect_item first to see each copy's full perk list and instance id,
+  decide which instance matches their description, then call move_item or
+  remove_item with that `instance_id`. Don't make the user pick — you decide
+  from the perk data.
 - Use remove_all_items for bulk requests (all armor, all weapons); it executes
   right away.
-- To bring an item to a character ("move Gjallarhorn to my Titan", "send my
-  helmet to my Hunter"), use move_item with the destination class. It also
-  accepts "vault" as a destination.
 - If a destination (vault or character) is full, the tool says so — relay that
   and suggest freeing up space; don't keep retrying.
 - Equipped items can't be transferred — the tools skip them; mention that the
