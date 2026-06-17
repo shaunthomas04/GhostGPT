@@ -35,7 +35,10 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] Equip single item
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
 - [x] Surface planned multi-transfer actions to the user before executing
-      (bulk removal previews + confirm gate)
+      (reports what moved after acting)
+- [x] Current-guardian awareness — actions default to the character you're
+      currently playing (newest `dateLastPlayed`); "me"/"current" aliases and an
+      "all characters" escape hatch
 - [ ] Basic character management
 
 ## Phase 3 — Loadout Management

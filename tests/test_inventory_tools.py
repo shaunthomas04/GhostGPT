@@ -87,7 +87,15 @@ def _item(item_hash: int, instance_id: str) -> dict[str, Any]:
 
 def _profile() -> dict[str, Any]:
     return {
-        "characters": {"data": {"char1": {"classType": 0, "light": 2000}}},
+        "characters": {
+            "data": {
+                "char1": {
+                    "classType": 0,
+                    "light": 2000,
+                    "dateLastPlayed": "2024-01-01T00:00:00Z",
+                }
+            }
+        },
         "profileInventory": {"data": {"items": [_item(FATEBRINGER, "fb_vault")]}},
         "characterInventories": {
             "data": {
@@ -134,19 +142,28 @@ def _profile() -> dict[str, Any]:
 
 
 def _two_char_profile() -> dict[str, Any]:
-    """A Hunter (char_h) holding The Messenger, plus an empty Warlock (char_w)."""
+    """A Hunter (char_h, current) holding The Messenger + a helmet, plus a Warlock
+    (char_w) with its own helmet. char_h is the most recently played."""
     return {
         "characters": {
             "data": {
-                "char_h": {"classType": 1, "light": 2000},
-                "char_w": {"classType": 2, "light": 2000},
+                "char_h": {
+                    "classType": 1,
+                    "light": 2000,
+                    "dateLastPlayed": "2024-02-01T00:00:00Z",
+                },
+                "char_w": {
+                    "classType": 2,
+                    "light": 2000,
+                    "dateLastPlayed": "2024-01-01T00:00:00Z",
+                },
             }
         },
         "profileInventory": {"data": {"items": []}},
         "characterInventories": {
             "data": {
-                "char_h": {"items": [_item(MESSENGER, "msg_hunter")]},
-                "char_w": {"items": []},
+                "char_h": {"items": [_item(MESSENGER, "msg_hunter"), _item(HELMET, "helm_h")]},
+                "char_w": {"items": [_item(HELMET, "helm_w")]},
             }
         },
         "characterEquipment": {"data": {"char_h": {"items": []}, "char_w": {"items": []}}},
@@ -329,6 +346,61 @@ async def test_inspect_item_shows_full_perks_and_ids() -> None:
     assert "corkscrew rifling" in result.lower()
     assert "firefly" in result.lower()
     assert "explosive payload" in result.lower()
+
+
+async def test_get_characters_marks_current() -> None:
+    service = StubService(_two_char_profile())
+    tools = _tools(service)
+
+    result = await tools["get_characters"].ainvoke({})
+
+    # char_h (Hunter) was played most recently.
+    assert "Hunter — power 2000 — id:char_h (current)" in result
+    assert "char_w (current)" not in result
+
+
+async def test_move_item_defaults_to_current_guardian() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    # No destination given → goes to the current guardian (the Titan).
+    result = await tools["move_item"].ainvoke({"name": "Fatebringer"})
+
+    assert service.transfers == ["fb_vault"]
+    assert "Titan" in result
+
+
+async def test_move_item_destination_me_alias() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "me"})
+
+    assert service.transfers == ["fb_vault"]
+    assert "Titan" in result
+
+
+async def test_remove_all_defaults_to_current_guardian() -> None:
+    service = StubService(_two_char_profile())
+    tools = _tools(service)
+
+    # No class → only the current guardian's (Hunter's) armor moves.
+    result = await tools["remove_all_items"].ainvoke({"category": "armor"})
+
+    assert service.transfers == ["helm_h"]
+    assert "current" in result.lower()
+
+
+async def test_remove_all_all_characters_alias() -> None:
+    service = StubService(_two_char_profile())
+    tools = _tools(service)
+
+    result = await tools["remove_all_items"].ainvoke(
+        {"category": "armor", "character_class": "all"}
+    )
+
+    assert sorted(service.transfers) == ["helm_h", "helm_w"]
+    assert "Moved 2" in result
 
 
 async def test_throttle_is_retried() -> None:

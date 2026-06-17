@@ -37,6 +37,16 @@ _PERK_CUTOFF = 0.6    # slightly stricter for perks (more, shorter candidates)
 _NO_ROOM_CODES = {1642}  # PlatformErrorCodes.DestinyNoRoomInDestination
 _NO_ROOM_HINTS = ("no room", "no spaces", "no space")
 
+# Words that mean "the guardian I'm currently playing" / "every character".
+_ACTIVE_ALIASES = {
+    "me", "current", "active", "self", "mine", "my guardian", "current guardian",
+    "this one", "this guardian", "this character",
+}
+_ALL_ALIASES = {
+    "all", "everyone", "everywhere", "all characters", "all guardians",
+    "every character", "all my characters", "all my guardians",
+}
+
 _CATEGORY_TYPES: dict[str, set[int]] = {
     "armor": {ITEM_TYPE_ARMOR},
     "weapon": {ITEM_TYPE_WEAPON},
@@ -69,12 +79,20 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     return norm_to_name[best[0]] if best else None
 
 
+def _active_character(ctx: SessionContext) -> CharacterInfo | None:
+    """The guardian the user is currently playing (most recently played)."""
+    return ctx.characters.get(ctx.active_character_id)
+
+
 def _resolve_class(ctx: SessionContext, query: str) -> CharacterInfo | None:
-    """Fuzzy-match a class name ("titn" → titan) to one of the Guardian's
-    characters. Exact → substring → closest fuzzy match."""
+    """Resolve a class reference to one of the Guardian's characters. Handles
+    "me"/"current" (the active guardian), then fuzzy class names ("titn" → titan):
+    exact → substring → closest fuzzy match."""
     q = query.strip().casefold()
     if not q:
         return None
+    if q in _ACTIVE_ALIASES:
+        return _active_character(ctx)
     by_name = {c.class_name: c for c in ctx.characters.values()}
     if q in by_name:
         return by_name[q]
@@ -185,10 +203,12 @@ async def _move_many(
 def create_tools(ctx: SessionContext) -> list[Any]:
     @tool
     async def get_characters() -> str:
-        """List the Guardian's characters: class, power level, and character IDs."""
+        """List the Guardian's characters: class, power level, and character IDs.
+        Marks which one is current (the guardian being played right now)."""
         await refresh_profile(ctx)
         lines = [
             f"{c.class_name.title()} — power {c.light} — id:{c.character_id}"
+            + (" (current)" if c.character_id == ctx.active_character_id else "")
             for c in ctx.characters.values()
         ]
         return "\n".join(lines) or "No characters found."
@@ -321,11 +341,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     @tool
     async def remove_all_items(category: str, character_class: str = "") -> str:
-        """Move every item of a category from your characters to the vault and
-        execute immediately. `category` is "armor", "weapons", or "all".
-        Optionally scope to one class with `character_class`; default is all
-        characters. Equipped items are always skipped (Bungie can't transfer
-        equipped gear)."""
+        """Move every item of a category from a character to the vault and execute
+        immediately. `category` is "armor", "weapons", or "all". `character_class`
+        scopes it: empty = your CURRENT guardian (default); "titan"/"hunter"/
+        "warlock" (fuzzy) = that one; "all"/"everywhere" = every character.
+        Equipped items are always skipped (Bungie can't transfer equipped gear)."""
         cat = category.strip().casefold()
         wanted_types = _CATEGORY_TYPES.get(cat)
         if wanted_types is None:
@@ -333,15 +353,22 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         await refresh_profile(ctx)
 
-        if character_class:
+        scope = character_class.strip().casefold()
+        if scope in _ALL_ALIASES:
+            locations = {c.character_id for c in ctx.characters.values()}
+            scope_label = "all your characters"
+        elif not scope:
+            char = _active_character(ctx)
+            if char is None:
+                return "I can't tell which guardian you're on. Name a class, or say 'all characters'."
+            locations = {char.character_id}
+            scope_label = f"your current {char.class_name.title()}"
+        else:
             char = _resolve_class(ctx, character_class)
             if char is None:
                 return f"No character matching '{character_class}' found."
             locations = {char.character_id}
             scope_label = f"your {char.class_name.title()}"
-        else:
-            locations = {c.character_id for c in ctx.characters.values()}
-            scope_label = "your characters"
 
         candidates = [
             e
@@ -383,19 +410,25 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     @tool
     async def move_item(
-        destination: str, name: str = "", perk: str = "", instance_id: str = ""
+        destination: str = "", name: str = "", perk: str = "", instance_id: str = ""
     ) -> str:
         """Move ONE item to a character or the vault — use this to bring a specific
         weapon/armor piece to a Guardian. `destination` is "titan", "hunter",
-        "warlock" (fuzzy), or "vault". To move a precisely identified roll, first
-        call inspect_item and pass its `instance_id`. Otherwise pass `name` (typo/
-        voice tolerant) with an optional `perk`, and the single best-matching copy
-        is moved. Character→character routes through the vault; equipped items
-        can't be moved."""
+        "warlock" (fuzzy), "vault", or "me"/empty for the CURRENT guardian (the one
+        being played). To move a precisely identified roll, first call inspect_item
+        and pass its `instance_id`. Otherwise pass `name` (typo/voice tolerant) with
+        an optional `perk`, and the single best-matching copy is moved.
+        Character→character routes through the vault; equipped items can't be moved."""
         await refresh_profile(ctx)
 
-        if destination.strip().casefold() == "vault":
+        dest_raw = destination.strip().casefold()
+        if dest_raw == "vault":
             dest_id, dest_label = VAULT, "the vault"
+        elif not dest_raw:
+            target = _active_character(ctx)
+            if target is None:
+                return "I can't tell which guardian you're on. Name a class (titan/hunter/warlock)."
+            dest_id, dest_label = target.character_id, f"your {target.class_name.title()}"
         else:
             target = _resolve_class(ctx, destination)
             if target is None:

@@ -21,6 +21,7 @@ class CharacterInfo:
     character_id: str
     class_name: str  # "titan" | "hunter" | "warlock"
     light: int
+    date_last_played: str = ""  # ISO 8601 (UTC); newest = current guardian
 
 
 @dataclass(slots=True)
@@ -44,6 +45,7 @@ class SessionContext:
     membership_id: str
     characters: dict[str, CharacterInfo] = field(default_factory=dict)
     item_index: dict[str, IndexedItem] = field(default_factory=dict)
+    active_character_id: str = ""  # the guardian the user is currently playing
 
 
 def character_by_class(ctx: SessionContext, class_name: str) -> CharacterInfo | None:
@@ -66,7 +68,15 @@ async def refresh_profile(ctx: SessionContext) -> dict[str, Any]:
             character_id=char_id,
             class_name=CLASS_NAMES.get(char.get("classType", -1), "unknown"),
             light=char.get("light", 0),
+            date_last_played=char.get("dateLastPlayed", ""),
         )
+    # The most recently played character is the one the user is on right now.
+    # Bungie dates are uniform ISO-8601 UTC, so lexical max == newest.
+    ctx.active_character_id = (
+        max(ctx.characters.values(), key=lambda c: c.date_last_played).character_id
+        if ctx.characters
+        else ""
+    )
 
     item_components = raw.get("itemComponents", {})
     sockets_data = item_components.get("sockets", {}).get("data", {})
