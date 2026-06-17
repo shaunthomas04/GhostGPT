@@ -14,6 +14,7 @@ from ghostgpt.bungie_service import CLASS_NAMES, PROFILE_COMPONENTS, BungieServi
 from ghostgpt.manifest import TIER_NAMES, ManifestService
 
 VAULT = "vault"
+POSTMASTER_BUCKET_HASH = 215593132  # the "Lost Items" / Postmaster bucket
 
 
 @dataclass(slots=True)
@@ -37,6 +38,18 @@ class IndexedItem:
     perks: list[str]  # all selectable perk/plug names (both columns), lowercased
 
 
+@dataclass(slots=True)
+class PostmasterItem:
+    item_hash: int
+    instance_id: str  # "" for uninstanced stacks (materials, etc.)
+    name: str
+    quantity: int
+    character_id: str
+    item_type: int
+    item_type_name: str
+    tier_name: str
+
+
 @dataclass
 class SessionContext:
     service: BungieService
@@ -45,6 +58,7 @@ class SessionContext:
     membership_id: str
     characters: dict[str, CharacterInfo] = field(default_factory=dict)
     item_index: dict[str, IndexedItem] = field(default_factory=dict)
+    postmaster: list[PostmasterItem] = field(default_factory=list)
     active_character_id: str = ""  # the guardian the user is currently playing
 
 
@@ -99,9 +113,29 @@ async def refresh_profile(ctx: SessionContext) -> dict[str, Any]:
         return sorted(names)
 
     ctx.item_index = {}
+    ctx.postmaster = []
+
+    def add_postmaster(item: dict[str, Any], char_id: str) -> None:
+        definition = ctx.manifest.item(item["itemHash"])
+        ctx.postmaster.append(
+            PostmasterItem(
+                item_hash=item["itemHash"],
+                instance_id=item.get("itemInstanceId", "") or "",
+                name=definition.name if definition else f"[{item['itemHash']}]",
+                quantity=item.get("quantity", 1),
+                character_id=char_id,
+                item_type=definition.item_type if definition else 0,
+                item_type_name=definition.item_type_name if definition else "",
+                tier_name=TIER_NAMES.get(definition.tier_type, "") if definition else "",
+            )
+        )
 
     def index_items(items: list[dict[str, Any]], location: str, equipped: bool) -> None:
         for item in items:
+            if item.get("bucketHash") == POSTMASTER_BUCKET_HASH:
+                # Postmaster items can't be transferred directly — pull them first.
+                add_postmaster(item, location)
+                continue
             instance_id = item.get("itemInstanceId")
             if not instance_id:
                 continue  # uninstanced (stackable) items aren't individually managed

@@ -11,7 +11,7 @@ import pytest
 
 from ghostgpt.bungie_service import BungieAPIError
 from ghostgpt.config import settings
-from ghostgpt.inventory import SessionContext
+from ghostgpt.inventory import POSTMASTER_BUCKET_HASH, SessionContext
 from ghostgpt.manifest import ItemDef
 from ghostgpt.tools import create_tools
 
@@ -19,6 +19,7 @@ from ghostgpt.tools import create_tools
 FATEBRINGER = 100  # weapon (itemType 3)
 HELMET = 200       # armor  (itemType 2)
 MESSENGER = 300    # weapon (itemType 3)
+ENHANCEMENT_CORE = 400  # uninstanced material
 EXPLOSIVE_PAYLOAD = 900
 OUTLAW = 901
 CORKSCREW = 902
@@ -31,6 +32,7 @@ class StubManifest:
             FATEBRINGER: ItemDef("Fatebringer", 3, "Hand Cannon", 4, 3, 1234),
             HELMET: ItemDef("Cool Helm", 2, "Helmet", 4, 0, 5678),
             MESSENGER: ItemDef("The Messenger", 3, "Pulse Rifle", 4, 3, 1234),
+            ENHANCEMENT_CORE: ItemDef("Enhancement Core", 9, "Material", 3, 3, 0),
         }
         self._plugs = {
             EXPLOSIVE_PAYLOAD: "Explosive Payload",
@@ -58,6 +60,7 @@ class StubService:
     ) -> None:
         self._profile = profile
         self.transfers: list[str] = []
+        self.pulls: list[str] = []
         self._throttle_remaining = 1 if throttle_first else 0
         self._no_room = no_room
 
@@ -79,6 +82,18 @@ class StubService:
         if self._no_room:
             raise BungieAPIError(1642, "There are no spaces remaining in that inventory.")
         self.transfers.append(instance_id)
+
+    async def pull_from_postmaster(
+        self,
+        item_hash: int,
+        instance_id: str,
+        character_id: str,
+        membership_type: int,
+        stack_size: int = 1,
+    ) -> None:
+        if self._no_room:
+            raise BungieAPIError(1642, "There are no spaces remaining in that inventory.")
+        self.pulls.append(instance_id or f"hash:{item_hash}")
 
 
 def _item(item_hash: int, instance_id: str) -> dict[str, Any]:
@@ -167,6 +182,40 @@ def _two_char_profile() -> dict[str, Any]:
             }
         },
         "characterEquipment": {"data": {"char_h": {"items": []}, "char_w": {"items": []}}},
+        "itemComponents": {"sockets": {"data": {}}},
+    }
+
+
+def _postmaster_item(item_hash: int, instance_id: str = "", quantity: int = 1) -> dict[str, Any]:
+    entry: dict[str, Any] = {"itemHash": item_hash, "bucketHash": POSTMASTER_BUCKET_HASH}
+    if instance_id:
+        entry["itemInstanceId"] = instance_id
+    if quantity != 1:
+        entry["quantity"] = quantity
+    return entry
+
+
+def _postmaster_profile() -> dict[str, Any]:
+    """A Titan whose Postmaster holds an instanced weapon and a material stack."""
+    return {
+        "characters": {
+            "data": {
+                "char1": {"classType": 0, "light": 2000, "dateLastPlayed": "2024-01-01T00:00:00Z"}
+            }
+        },
+        "profileInventory": {"data": {"items": []}},
+        "characterInventories": {
+            "data": {
+                "char1": {
+                    "items": [
+                        _postmaster_item(MESSENGER, "msg_post"),
+                        _postmaster_item(ENHANCEMENT_CORE, quantity=3),
+                        _item(FATEBRINGER, "fb_bag"),  # a normal item, not in the postmaster
+                    ]
+                }
+            }
+        },
+        "characterEquipment": {"data": {"char1": {"items": []}}},
         "itemComponents": {"sockets": {"data": {}}},
     }
 
@@ -401,6 +450,51 @@ async def test_remove_all_all_characters_alias() -> None:
 
     assert sorted(service.transfers) == ["helm_h", "helm_w"]
     assert "Moved 2" in result
+
+
+async def test_list_postmaster() -> None:
+    service = StubService(_postmaster_profile())
+    tools = _tools(service)
+
+    result = await tools["list_postmaster"].ainvoke({})
+
+    assert "The Messenger" in result
+    assert "Enhancement Core" in result
+    assert "x3" in result  # the material stack quantity
+
+
+async def test_pull_everything_from_postmaster() -> None:
+    service = StubService(_postmaster_profile())
+    tools = _tools(service)
+
+    result = await tools["pull_from_postmaster"].ainvoke({})
+
+    # Instanced item by id, uninstanced material by hash.
+    assert sorted(service.pulls) == ["hash:400", "msg_post"]
+    assert "Pulled 2" in result
+
+
+async def test_pull_postmaster_by_name() -> None:
+    service = StubService(_postmaster_profile())
+    tools = _tools(service)
+
+    result = await tools["pull_from_postmaster"].ainvoke({"name": "messenger"})
+
+    assert service.pulls == ["msg_post"]
+    assert "Pulled 1" in result
+
+
+async def test_postmaster_items_excluded_from_normal_index() -> None:
+    service = StubService(_postmaster_profile())
+    tools = _tools(service)
+
+    # The Messenger is only in the postmaster; search (normal index) shouldn't find it.
+    search = await tools["search_item"].ainvoke({"name": "messenger"})
+    assert "No item matching" in search
+
+    # But the normal bag item is found.
+    found = await tools["search_item"].ainvoke({"name": "fatebringer"})
+    assert "fb_bag" in found
 
 
 async def test_throttle_is_retried() -> None:

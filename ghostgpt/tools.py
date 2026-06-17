@@ -8,8 +8,10 @@ items. Equipped items cannot be transferred at all, so they are always skipped.
 
 Node mapping (CLAUDE.md):
   character_retrieval → get_characters
-  inventory_retrieval → list_inventory / list_vault / search_item / inspect_item
-  equipment_transfer  → remove_item / remove_all_items / move_item
+  inventory_retrieval → list_inventory / list_vault / list_postmaster /
+                        search_item / inspect_item
+  equipment_transfer  → remove_item / remove_all_items / move_item /
+                        pull_from_postmaster
 """
 
 import asyncio
@@ -24,6 +26,7 @@ from ghostgpt.inventory import (
     VAULT,
     CharacterInfo,
     IndexedItem,
+    PostmasterItem,
     SessionContext,
     refresh_profile,
 )
@@ -55,17 +58,15 @@ _CATEGORY_TYPES: dict[str, set[int]] = {
 }
 
 
-def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
-    """Best-effort match of a (possibly mistyped or voice-transcribed) query to an
-    item the Guardian actually owns — works the same for weapons and armor. Tiers:
-    exact name → substring → closest fuzzy match. Returns the canonical owned name,
-    or None if nothing is close."""
+def _fuzzy_resolve(query: str, names: list[str]) -> str | None:
+    """Match a (possibly mistyped/voice-transcribed) query to one of `names`.
+    Tiers: exact → substring → closest fuzzy match. Returns the canonical name."""
     term = query.strip().casefold()
     if not term:
         return None
     norm_to_name: dict[str, str] = {}
-    for entry in ctx.item_index.values():
-        norm_to_name.setdefault(entry.name.casefold(), entry.name)
+    for name in names:
+        norm_to_name.setdefault(name.casefold(), name)
 
     if term in norm_to_name:
         return norm_to_name[term]
@@ -77,6 +78,12 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     pool = substrings or list(norm_to_name)
     best = difflib.get_close_matches(term, pool, n=1, cutoff=_FUZZY_CUTOFF)
     return norm_to_name[best[0]] if best else None
+
+
+def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
+    """Best-effort match of a query to an item the Guardian owns (weapons and
+    armor alike)."""
+    return _fuzzy_resolve(query, [entry.name for entry in ctx.item_index.values()])
 
 
 def _active_character(ctx: SessionContext) -> CharacterInfo | None:
@@ -101,6 +108,24 @@ def _resolve_class(ctx: SessionContext, query: str) -> CharacterInfo | None:
         return by_name[subs[0]]
     best = difflib.get_close_matches(q, list(by_name), n=1, cutoff=_FUZZY_CUTOFF)
     return by_name[best[0]] if best else None
+
+
+def _scope_characters(ctx: SessionContext, character_class: str) -> tuple[set[str], str] | str:
+    """Resolve a character-scope argument to (character_ids, label). Empty = the
+    current guardian; "all"/"everywhere" = every character; else a fuzzy class.
+    Returns an error string if it can't be resolved."""
+    scope = character_class.strip().casefold()
+    if scope in _ALL_ALIASES:
+        return {c.character_id for c in ctx.characters.values()}, "all your characters"
+    if not scope:
+        char = _active_character(ctx)
+        if char is None:
+            return "I can't tell which guardian you're on. Name a class, or say 'all characters'."
+        return {char.character_id}, f"your current {char.class_name.title()}"
+    char = _resolve_class(ctx, character_class)
+    if char is None:
+        return f"No character matching '{character_class}' found."
+    return {char.character_id}, f"your {char.class_name.title()}"
 
 
 def _perk_matches(perk_term: str, perks: list[str]) -> bool:
@@ -198,6 +223,52 @@ async def _move_many(
                 return moved, failed, True
             failed.append(f"{entry.name}: {exc}")
     return moved, failed, False
+
+
+async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
+    """Pull one Postmaster item, honoring Bungie throttle requests with retry."""
+    for attempt in range(settings.transfer_max_retries + 1):
+        try:
+            await ctx.service.pull_from_postmaster(
+                item.item_hash,
+                item.instance_id,
+                item.character_id,
+                ctx.membership_type,
+                item.quantity,
+            )
+            return
+        except BungieAPIError as exc:
+            if exc.is_throttled and attempt < settings.transfer_max_retries:
+                wait = max(exc.throttle_seconds, settings.transfer_delay_seconds) * (attempt + 1)
+                await asyncio.sleep(wait)
+                continue
+            raise
+
+
+async def _pull_many(
+    ctx: SessionContext, items: list[PostmasterItem]
+) -> tuple[list[str], list[str], bool]:
+    """Pull many Postmaster items, paced. A full destination bucket fails just that
+    item (others may have room), so we keep going. Returns (pulled, failures,
+    any_bucket_full)."""
+    pulled: list[str] = []
+    failed: list[str] = []
+    any_full = False
+    paced = False
+    for item in items:
+        if paced:
+            await asyncio.sleep(settings.transfer_delay_seconds)
+        paced = True
+        try:
+            await _pull_one(ctx, item)
+            pulled.append(item.name)
+        except BungieAPIError as exc:
+            if _is_no_room(exc):
+                any_full = True
+                failed.append(f"{item.name}: that inventory slot is full")
+            else:
+                failed.append(f"{item.name}: {exc}")
+    return pulled, failed, any_full
 
 
 def create_tools(ctx: SessionContext) -> list[Any]:
@@ -353,22 +424,10 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         await refresh_profile(ctx)
 
-        scope = character_class.strip().casefold()
-        if scope in _ALL_ALIASES:
-            locations = {c.character_id for c in ctx.characters.values()}
-            scope_label = "all your characters"
-        elif not scope:
-            char = _active_character(ctx)
-            if char is None:
-                return "I can't tell which guardian you're on. Name a class, or say 'all characters'."
-            locations = {char.character_id}
-            scope_label = f"your current {char.class_name.title()}"
-        else:
-            char = _resolve_class(ctx, character_class)
-            if char is None:
-                return f"No character matching '{character_class}' found."
-            locations = {char.character_id}
-            scope_label = f"your {char.class_name.title()}"
+        scoped = _scope_characters(ctx, character_class)
+        if isinstance(scoped, str):
+            return scoped
+        locations, scope_label = scoped
 
         candidates = [
             e
@@ -476,13 +535,79 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             return "Failed: " + "; ".join(failed)
         return f"Moved {chosen.name}{guess} to {dest_label}."
 
+    @tool
+    async def list_postmaster(character_class: str = "") -> str:
+        """List what's waiting in the Postmaster (lost/earned items). `character_class`
+        is empty for the CURRENT guardian (default), a class name, or "all"."""
+        await refresh_profile(ctx)
+        scoped = _scope_characters(ctx, character_class)
+        if isinstance(scoped, str):
+            return scoped
+        char_ids, scope_label = scoped
+
+        items = [p for p in ctx.postmaster if p.character_id in char_ids]
+        if not items:
+            return f"The Postmaster is empty on {scope_label}."
+        items.sort(key=lambda p: (p.character_id, p.name))
+        lines = [f"Postmaster — {scope_label} ({len(items)} item(s)):"]
+        for p in items:
+            tier = f" ({p.tier_name})" if p.tier_name == "Exotic" else ""
+            qty = f" x{p.quantity}" if p.quantity > 1 else ""
+            where = _location_label(ctx, p.character_id)
+            ident = f" — id:{p.instance_id}" if p.instance_id else ""
+            lines.append(f"  {p.name}{tier}{qty} — {p.item_type_name} — {where}{ident}")
+        return "\n".join(lines)
+
+    @tool
+    async def pull_from_postmaster(
+        name: str = "", character_class: str = "", instance_id: str = ""
+    ) -> str:
+        """Pull items out of the Postmaster onto a character. `character_class` is
+        empty for the CURRENT guardian (default), a class name, or "all". With no
+        `name` and no `instance_id`, pulls EVERYTHING; pass `name` (typo/voice
+        tolerant) to pull matching items, or `instance_id` for one specific item.
+        If the destination inventory is full, Bungie refuses that item."""
+        await refresh_profile(ctx)
+        scoped = _scope_characters(ctx, character_class)
+        if isinstance(scoped, str):
+            return scoped
+        char_ids, scope_label = scoped
+
+        items = [p for p in ctx.postmaster if p.character_id in char_ids]
+        if not items:
+            return f"The Postmaster is empty on {scope_label}."
+
+        guess = ""
+        if instance_id.strip():
+            items = [p for p in items if p.instance_id == instance_id.strip()]
+            if not items:
+                return f"No Postmaster item with id:{instance_id} on {scope_label}."
+        elif name.strip():
+            resolved = _fuzzy_resolve(name, [p.name for p in items])
+            if resolved is None:
+                return f"No Postmaster item resembling '{name}' on {scope_label}."
+            guess = "" if resolved.casefold() == name.strip().casefold() else f" (best match for '{name}')"
+            items = [p for p in items if p.name == resolved]
+
+        pulled, failed, any_full = await _pull_many(ctx, items)
+        parts: list[str] = []
+        if pulled:
+            parts.append(f"Pulled {len(pulled)} item(s) from {scope_label}'s Postmaster{guess}.")
+        if failed:
+            parts.append("Failed: " + "; ".join(failed))
+        if any_full:
+            parts.append("Some slots were full — make room and pull the rest.")
+        return " ".join(parts) or "Nothing to pull."
+
     return [
         get_characters,
         search_item,
         inspect_item,
         list_inventory,
         list_vault,
+        list_postmaster,
         remove_item,
         remove_all_items,
         move_item,
+        pull_from_postmaster,
     ]

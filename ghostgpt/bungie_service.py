@@ -134,3 +134,21 @@ class BungieService:
         }
         await self._post("/Destiny2/Actions/Items/TransferItem/", body)
         self._audit.log("transfer_item", body)
+
+    async def pull_from_postmaster(
+        self,
+        item_hash: int,
+        instance_id: str,
+        character_id: str,
+        membership_type: int,
+        stack_size: int = 1,
+    ) -> None:
+        body = {
+            "itemReferenceHash": item_hash,
+            "stackSize": stack_size,
+            "itemId": instance_id or 0,  # 0 for uninstanced stacks
+            "characterId": character_id,
+            "membershipType": membership_type,
+        }
+        await self._post("/Destiny2/Actions/Items/PullFromPostmaster/", body)
+        self._audit.log("pull_from_postmaster", body)

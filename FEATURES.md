@@ -39,6 +39,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Current-guardian awareness — actions default to the character you're
       currently playing (newest `dateLastPlayed`); "me"/"current" aliases and an
       "all characters" escape hatch
+- [x] Postmaster — `list_postmaster` and `pull_from_postmaster` (by name/all,
+      instanced + stackable items), current-guardian default
 - [ ] Basic character management
 
 ## Phase 3 — Loadout Management
