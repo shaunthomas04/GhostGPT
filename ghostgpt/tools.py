@@ -12,18 +12,17 @@ Node mapping (CLAUDE.md):
                         search_item / inspect_item
   equipment_transfer  → remove_item / remove_all_items / move_item /
                         pull_from_postmaster
-  world_state         → weekly_activities / activity_modifiers
+  player_scouting     → scout_players / analyze_player / rank_players
 """
 
 import asyncio
-import datetime
 import difflib
 import re
 from typing import Any
 
 from langchain_core.tools import tool
 
-from ghostgpt.bungie_service import BungieAPIError
+from ghostgpt.bungie_service import COMPONENT_CHARACTERS, BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.inventory import (
     VAULT,
@@ -34,6 +33,17 @@ from ghostgpt.inventory import (
     refresh_profile,
 )
 from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
+from ghostgpt.scouting import (
+    ORDINALS,
+    Participant,
+    PlayerExperience,
+    ScoutedActivity,
+    count_activity_completions,
+    is_fireteam_request,
+    parse_experience,
+    parse_pgcr,
+    resolve_mode,
+)
 
 _MAX_LIST_LINES = 120
 _FUZZY_CUTOFF = 0.5   # difflib floor when guessing a misheard/mistyped item or class
@@ -129,50 +139,6 @@ def _scope_characters(ctx: SessionContext, character_class: str) -> tuple[set[st
     if char is None:
         return f"No character matching '{character_class}' found."
     return {char.character_id}, f"your {char.class_name.title()}"
-
-
-def _clean_desc(text: str) -> str:
-    """Strip Bungie's dynamic templating tokens (e.g. '{var:123}') for readability."""
-    return re.sub(r"\s*\{var:\d+\}\s*", " ", text).strip()
-
-
-def _reset_countdown(end_dates: list[str]) -> str:
-    """Human 'reset in Xd Yh' line from the soonest future milestone end date."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    future: list[datetime.datetime] = []
-    for raw in end_dates:
-        try:
-            dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if dt > now:
-            future.append(dt)
-    if not future:
-        return ""
-    nxt = min(future)
-    delta = nxt - now
-    return (
-        f"Weekly reset in {delta.days}d {delta.seconds // 3600}h "
-        f"({nxt:%a %b %d, %H:%M UTC})."
-    )
-
-
-def _weekly_modifiers_by_name(
-    ctx: SessionContext, data: dict[str, Any]
-) -> dict[str, set[int]]:
-    """Map each named weekly activity to the union of its modifier hashes."""
-    by_name: dict[str, set[int]] = {}
-    for milestone_hash, milestone in data.items():
-        activities = milestone.get("activities") or []
-        if not activities:
-            continue
-        name = ctx.manifest.milestone_name(int(milestone_hash))
-        if name.startswith("["):  # unresolved hash — skip
-            continue
-        mods = by_name.setdefault(name, set())
-        for activity in activities:
-            mods.update(activity.get("modifierHashes") or [])
-    return by_name
 
 
 def _perk_matches(perk_term: str, perks: list[str]) -> bool:
@@ -318,7 +284,83 @@ async def _pull_many(
     return pulled, failed, any_full
 
 
+# ── Player Scouting helpers ──────────────────────────────────────────────────
+
+
+def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | None:
+    """Pick a participant from a cached roster by Bungie name, by position
+    ("second", "3"), or "last" — so follow-ups like "analyze the second player"
+    work without re-fetching the activity."""
+    parts = roster.participants
+    if not parts:
+        return None
+    q = query.strip().casefold()
+    if not q:
+        return None
+    if q in ("last", "final"):
+        return parts[-1]
+    if q in ORDINALS and ORDINALS[q] < len(parts):
+        return parts[ORDINALS[q]]
+    if q.isdigit():
+        index = int(q) - 1
+        if 0 <= index < len(parts):
+            return parts[index]
+    # Fuzzy by full Bungie name, then by the name part before the "#1234" tag.
+    full_names = [p.bungie_name for p in parts]
+    resolved = _fuzzy_resolve(query, full_names)
+    if resolved is not None:
+        return next(p for p in parts if p.bungie_name == resolved)
+    by_handle = {p.bungie_name.split("#")[0].casefold(): p for p in parts}
+    best = difflib.get_close_matches(q, list(by_handle), n=1, cutoff=_FUZZY_CUTOFF)
+    return by_handle[best[0]] if best else None
+
+
+async def _specific_activity_clears(
+    ctx: SessionContext, participant: Participant, activity: str
+) -> int | None:
+    """Total a player's completions of a named activity (e.g. "King's Fall") by
+    summing AggregateActivityStats across their characters. Returns None when the
+    activity name is unknown or the player's profile/stats are private."""
+    matches = ctx.manifest.find_activities(activity)
+    if not matches:
+        return None
+    wanted = {activity_hash for activity_hash, _ in matches}
+    try:
+        profile = await ctx.service.get_profile(
+            participant.membership_type, participant.membership_id, [COMPONENT_CHARACTERS]
+        )
+    except BungieAPIError:
+        return None
+    char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
+    if not char_ids:
+        return None
+    aggregates: list[dict[str, Any]] = []
+    for char_id in char_ids:
+        try:
+            aggregates.append(
+                await ctx.service.get_aggregate_activity_stats(
+                    participant.membership_type, participant.membership_id, char_id
+                )
+            )
+        except BungieAPIError:
+            continue
+    return count_activity_completions(aggregates, wanted)
+
+
 def create_tools(ctx: SessionContext) -> list[Any]:
+    async def _experience_for(participant: Participant) -> PlayerExperience:
+        """Fetch (and cache) a participant's experience summary. Cached on the
+        session so follow-up questions don't re-hit Bungie."""
+        cached = ctx.player_analyses.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        stats = await ctx.service.get_historical_stats_for_account(
+            participant.membership_type, participant.membership_id
+        )
+        exp = parse_experience(stats, participant.bungie_name, participant.membership_id)
+        ctx.player_analyses[participant.membership_id] = exp
+        return exp
+
     @tool
     async def get_characters() -> str:
         """List the Guardian's characters: class, power level, and character IDs.
@@ -647,60 +689,122 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return " ".join(parts) or "Nothing to pull."
 
     @tool
-    async def weekly_activities() -> str:
-        """This week's featured/weekly activities (raids, dungeons, etc.) and time
-        until the weekly reset. Public rotation data — reflects the current week."""
-        data = await ctx.service.get_public_milestones()
-        if not data:
-            return "No weekly activity data is available right now."
+    async def scout_players(activity_type: str = "") -> str:
+        """Scout the players from the user's most recent activity and CACHE the
+        roster for follow-up questions. `activity_type` picks the most recent of a
+        kind — "raid", "dungeon", "trials", "pvp"/"crucible", "gambit",
+        "nightfall" — or leave it empty for the most recent activity of any kind.
 
-        names: set[str] = set()
-        end_dates: list[str] = []
-        for milestone_hash, milestone in data.items():
-            if not (milestone.get("activities") or []):
-                continue  # engram/quest milestones with no activity
-            name = ctx.manifest.milestone_name(int(milestone_hash))
-            if name.startswith("["):
-                continue
-            names.add(name)
-            if milestone.get("endDate"):
-                end_dates.append(milestone["endDate"])
+        Use this for "who was in my last raid?", "who are the players from my last
+        dungeon?", and fireteam questions ("who's in my fireteam?", "analyze my
+        fireteam"): Bungie's API does NOT expose live fireteam membership, so pass
+        activity_type="fireteam" and this falls back to the most recent activity,
+        saying so. Always scout before analyze_player / rank_players."""
+        if not ctx.characters:
+            await refresh_profile(ctx)
+        if not ctx.characters:
+            return "I can't find any characters on this account."
 
-        if not names:
-            return "No featured activities are listed this week."
-        lines = ["This week's activities:"]
-        lines += [f"  - {n}" for n in sorted(names)]
-        reset = _reset_countdown(end_dates)
-        if reset:
-            lines.append(reset)
+        mode, label = resolve_mode(activity_type)
+        fireteam = is_fireteam_request(activity_type)
+
+        # The most recent matching activity may be on any character, so check each
+        # and keep the newest by period (Bungie returns newest-first per character).
+        best: dict[str, Any] | None = None
+        for char in ctx.characters.values():
+            history = await ctx.service.get_activity_history(
+                ctx.membership_type, ctx.membership_id, char.character_id, mode=mode, count=5
+            )
+            for activity in history.get("activities", []) or []:
+                if best is None or activity.get("period", "") > best.get("period", ""):
+                    best = activity
+        if best is None:
+            what = "activities" if mode == 0 else f"{label} activities"
+            return f"I couldn't find any recent {what} in your history."
+
+        activity_id = str(best.get("activityDetails", {}).get("instanceId", "") or "")
+        if not activity_id:
+            return "Your most recent activity has no readable report."
+
+        pgcr = await ctx.service.get_post_game_carnage_report(activity_id)
+        roster = parse_pgcr(pgcr, activity_id, label, ctx.manifest)
+        roster.from_fireteam_request = fireteam
+        ctx.last_scout = roster
+        ctx.player_analyses = {}  # new roster → discard stale per-player analyses
+
+        if not roster.participants:
+            return "I pulled the activity but couldn't read any players from it."
+
+        lines: list[str] = []
+        if fireteam:
+            lines.append(
+                "I can't access your live fireteam — Bungie's API doesn't expose it. "
+                f"Here are the players from your most recent {roster.activity_name}:"
+            )
+        else:
+            lines.append(f"Players from your most recent {roster.activity_name}:")
+        for i, p in enumerate(roster.participants, 1):
+            klass = f" — {p.character_class}" if p.character_class else ""
+            lines.append(f"  {i}. {p.bungie_name}{klass}")
+        lines.append('Ask me to analyze any of them (e.g. "analyze the second player").')
         return "\n".join(lines)
 
     @tool
-    async def activity_modifiers(name: str) -> str:
-        """Explain the modifiers active on a weekly activity (e.g. a raid) this week.
-        Fuzzy-matches the activity name; lists each modifier with its description."""
-        data = await ctx.service.get_public_milestones()
-        by_name = _weekly_modifiers_by_name(ctx, data)
-        if not by_name:
-            return "No weekly activities with modifiers are available right now."
+    async def analyze_player(player: str = "", activity: str = "") -> str:
+        """Analyze ONE player from the most recently scouted roster: raid & dungeon
+        clears, total activities, PvP K/D, and an overall experience rating
+        (Beginner / Intermediate / Experienced / Expert). Identify them by Bungie
+        name, by position ("second", "3"), or "last". Optionally pass `activity`
+        (e.g. "King's Fall", "Salvation's Edge") to also report that activity's
+        clear count. Run scout_players first."""
+        if ctx.last_scout is None:
+            return "Scout a roster first — ask who was in your last raid or activity."
+        p = _resolve_participant(ctx.last_scout, player)
+        if p is None:
+            names = ", ".join(pp.bungie_name for pp in ctx.last_scout.participants)
+            return f"I couldn't match '{player}' to anyone in the roster. Players: {names}."
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
 
-        resolved = _fuzzy_resolve(name, list(by_name))
-        if resolved is None:
-            return (
-                f"No weekly activity resembling '{name}'. This week: "
-                + ", ".join(sorted(by_name))
-            )
+        exp = await _experience_for(p)
+        lines = [
+            f"{exp.bungie_name} — {exp.rating}",
+            f"  Raid clears: {exp.raid_clears}",
+            f"  Dungeon clears: {exp.dungeon_clears}",
+            f"  Total activities: {exp.total_activities}",
+        ]
+        if exp.pvp_kd is not None:
+            lines.append(f"  PvP K/D: {exp.pvp_kd}")
+        if activity.strip():
+            count = await _specific_activity_clears(ctx, p, activity)
+            if count is None:
+                lines.append(f"  {activity}: couldn't read (unknown activity or private profile).")
+            else:
+                lines.append(f"  {activity} clears: {count}")
+        return "\n".join(lines)
 
-        lines = [f"Modifiers on {resolved}:"]
-        for modifier_hash in sorted(by_name[resolved]):
-            entry = ctx.manifest.modifier(modifier_hash)
-            if entry is None or not entry[0]:
-                continue
-            mod_name, mod_desc = entry
-            mod_desc = _clean_desc(mod_desc)
-            lines.append(f"  - {mod_name}: {mod_desc}" if mod_desc else f"  - {mod_name}")
-        if len(lines) == 1:
-            return f"{resolved} has no notable modifiers listed this week."
+    @tool
+    async def rank_players() -> str:
+        """Rank EVERYONE in the most recently scouted roster by endgame experience
+        (raid clears, then dungeon clears, then total activities). Answers "who's
+        the most experienced raider?", "rank everyone from my last raid", "who has
+        the most clears?". Run scout_players first."""
+        if ctx.last_scout is None or not ctx.last_scout.participants:
+            return "Scout a roster first — ask who was in your last raid or activity."
+        ranked: list[PlayerExperience] = []
+        for p in ctx.last_scout.participants:
+            if not p.membership_id:
+                continue  # private account — no public stats to rank
+            ranked.append(await _experience_for(p))
+        if not ranked:
+            return "Nobody in that roster has public stats to rank."
+        ranked.sort(
+            key=lambda e: (e.raid_clears, e.dungeon_clears, e.total_activities),
+            reverse=True,
+        )
+        lines = [f"Experience ranking — most recent {ctx.last_scout.activity_name}:"]
+        for i, e in enumerate(ranked, 1):
+            lines.append(f"  {i}. {e.bungie_name} — {e.rating} ({e.raid_clears} raid clears)")
         return "\n".join(lines)
 
     return [
@@ -714,6 +818,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         remove_all_items,
         move_item,
         pull_from_postmaster,
-        weekly_activities,
-        activity_modifiers,
+        scout_players,
+        analyze_player,
+        rank_players,
     ]

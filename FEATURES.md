@@ -62,10 +62,20 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] LLM explanation layer for ranked results
 - [ ] End-to-end: natural language prompt → full equipment automation
 
+## Player Scouting (read-only)
+- [x] Scout roster from most recent activity — `scout_players` (optionally by
+      kind: raid / dungeon / trials / pvp / gambit / nightfall). Reads the PGCR,
+      caches the roster in session state for follow-ups.
+- [x] Fireteam fallback — live fireteam membership isn't exposed by Bungie, so
+      "who's in my fireteam?" explains that and scouts the most recent activity.
+- [x] Player analysis — `analyze_player` (raid/dungeon clears, total activities,
+      PvP K/D, Beginner→Expert rating; optional specific-activity clear count via
+      AggregateActivityStats) and `rank_players` (rank the roster by experience).
+
 ## Activities / World State (read-only)
-- [x] Weekly activities — `weekly_activities` (this week's raids/dungeons + reset
-      countdown) and `activity_modifiers` (a weekly activity's modifiers, explained).
-      Uses public milestones (API key only, no OAuth); verified rotation is live.
+- [ ] Weekly activities — this week's raids/dungeons + reset countdown, and a
+      weekly activity's modifiers explained. Planned via public milestones (API
+      key only, no OAuth). Pulled from the build until finished.
 - [ ] Nightfall detail + selectable skulls + difficulty tiers (needs character
       component 204 / OAuth — verify against a live account)
 - [ ] Pinnacle weekly checklist (live milestone completion state)

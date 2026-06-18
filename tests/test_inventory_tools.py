@@ -40,12 +40,6 @@ class StubManifest:
             CORKSCREW: "Corkscrew Rifling",
             FIREFLY: "Firefly",
         }
-        self._milestones = {5000: "Vow of the Disciple", 5001: "Last Wish"}
-        self._modifiers = {
-            7000: ("Chaff", "Radar is disabled."),
-            7001: ("Shielded Foes", "Some combatants have shields."),
-        }
-
     def item(self, item_hash: int) -> ItemDef | None:
         return self._items.get(item_hash)
 
@@ -55,12 +49,6 @@ class StubManifest:
             return d.name
         return self._plugs.get(item_hash, f"[{item_hash}]")
 
-    def milestone_name(self, milestone_hash: int) -> str:
-        return self._milestones.get(milestone_hash, f"[{milestone_hash}]")
-
-    def modifier(self, modifier_hash: int) -> tuple[str, str] | None:
-        return self._modifiers.get(modifier_hash)
-
 
 class StubService:
     def __init__(
@@ -68,20 +56,15 @@ class StubService:
         profile: dict[str, Any],
         throttle_first: bool = False,
         no_room: bool = False,
-        milestones: dict[str, Any] | None = None,
     ) -> None:
         self._profile = profile
         self.transfers: list[str] = []
         self.pulls: list[str] = []
         self._throttle_remaining = 1 if throttle_first else 0
         self._no_room = no_room
-        self._milestones = milestones or {}
 
     async def get_profile(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return self._profile
-
-    async def get_public_milestones(self) -> dict[str, Any]:
-        return self._milestones
 
     async def transfer_item(
         self,
@@ -233,30 +216,6 @@ def _postmaster_profile() -> dict[str, Any]:
         },
         "characterEquipment": {"data": {"char1": {"items": []}}},
         "itemComponents": {"sockets": {"data": {}}},
-    }
-
-
-def _public_milestones() -> dict[str, Any]:
-    import datetime
-
-    end = (
-        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=5)
-    ).isoformat().replace("+00:00", "Z")
-    return {
-        "5000": {
-            "milestoneHash": 5000,
-            "startDate": "2026-06-16T17:00:00Z",
-            "endDate": end,
-            "activities": [{"activityHash": 111, "modifierHashes": [7000, 7001]}],
-        },
-        "5001": {
-            "milestoneHash": 5001,
-            "startDate": "2026-06-16T17:00:00Z",
-            "endDate": end,
-            "activities": [{"activityHash": 222, "modifierHashes": [7000]}],
-        },
-        # No activities → should be skipped by weekly_activities.
-        "5999": {"milestoneHash": 5999, "endDate": end, "activities": []},
     }
 
 
@@ -535,29 +494,6 @@ async def test_postmaster_items_excluded_from_normal_index() -> None:
     # But the normal bag item is found.
     found = await tools["search_item"].ainvoke({"name": "fatebringer"})
     assert "fb_bag" in found
-
-
-async def test_weekly_activities_lists_featured_with_reset() -> None:
-    service = StubService(_profile(), milestones=_public_milestones())
-    tools = _tools(service)
-
-    result = await tools["weekly_activities"].ainvoke({})
-
-    assert "Vow of the Disciple" in result
-    assert "Last Wish" in result
-    assert "reset" in result.lower()
-
-
-async def test_activity_modifiers_explained() -> None:
-    service = StubService(_profile(), milestones=_public_milestones())
-    tools = _tools(service)
-
-    result = await tools["activity_modifiers"].ainvoke({"name": "vow"})  # fuzzy
-
-    assert "Vow of the Disciple" in result
-    assert "Chaff" in result
-    assert "Radar is disabled." in result
-    assert "Shielded Foes" in result
 
 
 async def test_throttle_is_retried() -> None:

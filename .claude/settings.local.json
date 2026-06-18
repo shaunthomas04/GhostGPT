@@ -13,7 +13,10 @@
       "Bash(git restore *)",
       "Bash(git add *)",
       "Bash(git commit -q -m ' *)",
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(python -c \"import ast,glob; [ast.parse\\(open\\(f\\).read\\(\\)\\) for f in glob.glob\\('ghostgpt/*.py'\\)+glob.glob\\('tests/*.py'\\)]\")",
+      "Bash(python -m pytest tests/test_inventory_tools.py -q)",
+      "Bash(grep -niA3 -E \"run|setup|install|env|pip|python -m|quick\")"
     ]
   }
 }

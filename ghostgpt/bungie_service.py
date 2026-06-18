@@ -12,6 +12,9 @@ import httpx
 from ghostgpt.audit import AuditLogger, NullAuditLogger
 
 BASE_URL = "https://www.bungie.net/Platform"
+# The Post Game Carnage Report is served from a separate host; requesting it from
+# the normal base URL returns an empty body.
+STATS_BASE_URL = "https://stats.bungie.net/Platform"
 
 CLASS_NAMES = {0: "titan", 1: "hunter", 2: "warlock"}
 
@@ -88,7 +91,14 @@ class BungieService:
     def _unwrap(r: httpx.Response) -> Any:
         if r.status_code == 429:
             raise BungieAPIError(429, "Rate limited by Bungie API.", throttle_seconds=1.0)
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            # Non-JSON body (e.g. an empty response or an HTML error page) — surface
+            # a clean error instead of a raw JSONDecodeError.
+            raise BungieAPIError(
+                r.status_code, f"Bungie returned a non-JSON response ({r.status_code})."
+            ) from None
         error_code = data.get("ErrorCode", 1)
         throttle = float(data.get("ThrottleSeconds", 0) or 0)
         if error_code != 1:
@@ -105,17 +115,57 @@ class BungieService:
     async def get_memberships(self) -> dict[str, Any]:
         return await self._get("/User/GetMembershipsForCurrentUser/")
 
-    async def get_public_milestones(self) -> dict[str, Any]:
-        """This week's public milestones (rotating activities + modifiers + reset
-        windows). Public data — needs only the API key, not the user's auth."""
-        return await self._get("/Destiny2/Milestones/")
-
     async def get_profile(
         self, membership_type: int, membership_id: str, components: list[int]
     ) -> dict[str, Any]:
         return await self._get(
             f"/Destiny2/{membership_type}/Profile/{membership_id}/",
             components=",".join(str(c) for c in components),
+        )
+
+    async def get_activity_history(
+        self,
+        membership_type: int,
+        membership_id: str,
+        character_id: str,
+        mode: int = 0,
+        count: int = 10,
+        page: int = 0,
+    ) -> dict[str, Any]:
+        """A character's recent activities, newest first. `mode` is a
+        DestinyActivityModeType (0 = all, 4 = raid, 5 = PvP, 82 = dungeon, ...)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/Activities/",
+            mode=mode,
+            count=count,
+            page=page,
+        )
+
+    async def get_post_game_carnage_report(self, activity_id: str) -> dict[str, Any]:
+        """The full participant roster + per-player stats for one activity instance.
+        Served from stats.bungie.net (absolute URL overrides the client base URL)."""
+        return await self._get(
+            f"{STATS_BASE_URL}/Destiny2/Stats/PostGameCarnageReport/{activity_id}/"
+        )
+
+    async def get_historical_stats_for_account(
+        self, membership_type: int, membership_id: str
+    ) -> dict[str, Any]:
+        """Account-wide historical stats, merged across all of a player's
+        characters (`mergedAllCharacters.results` keyed by mode group)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}/Stats/"
+        )
+
+    async def get_aggregate_activity_stats(
+        self, membership_type: int, membership_id: str, character_id: str
+    ) -> dict[str, Any]:
+        """Per-activity completion counts for one character — used to total a
+        player's clears of a specific activity (e.g. King's Fall)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/AggregateActivityStats/"
         )
 
     # ── Write operations (audit-logged) ───────────────────────────────────────
