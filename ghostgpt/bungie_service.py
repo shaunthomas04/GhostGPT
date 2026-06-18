@@ -158,6 +158,15 @@ class BungieService:
             f"/Destiny2/{membership_type}/Account/{membership_id}/Stats/"
         )
 
+    async def search_player_by_bungie_name(self, name: str, code: int) -> list[dict[str, Any]]:
+        """Find Destiny accounts by global Bungie name ("Guardian#1234"). Searches
+        all platforms (membershipType -1); returns matching userInfoCards."""
+        result = await self._post(
+            "/Destiny2/SearchDestinyPlayerByBungieName/-1/",
+            {"displayName": name, "displayNameCode": code},
+        )
+        return result if isinstance(result, list) else []
+
     async def get_aggregate_activity_stats(
         self, membership_type: int, membership_id: str, character_id: str
     ) -> dict[str, Any]:

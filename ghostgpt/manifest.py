@@ -9,6 +9,7 @@ Part of the service layer: nothing outside this module fetches manifest content.
 """
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ CONTENT_URL = "https://www.bungie.net"
 
 ITEM_TYPE_ARMOR = 2
 ITEM_TYPE_WEAPON = 3
+ACTIVITY_MODE_RAID = 4      # DestinyActivityModeType.Raid
+ACTIVITY_MODE_DUNGEON = 82  # DestinyActivityModeType.Dungeon
 TIER_TYPE_EXOTIC = 6
 TIER_NAMES = {2: "Common", 3: "Rare", 4: "Legendary", 5: "Legendary", 6: "Exotic"}
 
@@ -43,7 +46,9 @@ class ManifestService:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._version: str = ""
         self._items: dict[int, ItemDef] = {}
-        self._activities: dict[int, str] = {}  # hash -> activity name (scouting)
+        self._activities: dict[int, str] = {}      # hash -> activity name (scouting)
+        self._raids: dict[str, set[int]] = {}      # raid name -> its activity hashes
+        self._dungeons: dict[str, set[int]] = {}   # dungeon name -> its activity hashes
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -54,8 +59,8 @@ class ManifestService:
             self._version = meta["version"]
             paths = meta["jsonWorldComponentContentPaths"]["en"]
             self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
-            self._activities = await self._load_name_table(
-                client, paths.get("DestinyActivityDefinition"), "activities"
+            self._activities, self._raids, self._dungeons = await self._load_activity_defs(
+                client, paths.get("DestinyActivityDefinition")
             )
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
@@ -82,23 +87,46 @@ class ManifestService:
             for h, f in raw.items()
         }
 
-    async def _load_name_table(
-        self, client: httpx.AsyncClient, path: str | None, label: str
-    ) -> dict[int, str]:
-        """Load a definition table down to hash -> displayName, cached on disk.
-        Used for lightweight name lookups (e.g. activities) without the full table."""
+    async def _load_activity_defs(
+        self, client: httpx.AsyncClient, path: str | None
+    ) -> tuple[dict[int, str], dict[str, set[int]], dict[str, set[int]]]:
+        """Load DestinyActivityDefinition down to hash -> [name, is_raid, is_dungeon],
+        cached on disk. Returns (hash -> name) for general lookups plus raid and
+        dungeon family maps (name -> hashes) for clear reporting. One activity (e.g.
+        "King's Fall") spans several hashes (normal/master/legacy), so they're grouped
+        by cleaned display name."""
         if not path:
-            return {}
-        cache_file = self._cache_dir / f"{label}-{self._version}.json"
+            return {}, {}, {}
+        cache_file = self._cache_dir / f"activitymodes-{self._version}.json"
         if cache_file.exists():
-            raw: dict[str, str] = json.loads(cache_file.read_text())
+            raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
         else:
             full = await self._get_json(client, CONTENT_URL + path)
-            raw = {h: d.get("displayProperties", {}).get("name", "") for h, d in full.items()}
-            for old in self._cache_dir.glob(f"{label}-*.json"):
+            raw = {}
+            for h, d in full.items():
+                name = d.get("displayProperties", {}).get("name", "")
+                if not name:
+                    continue
+                modes = d.get("activityModeTypes") or []
+                direct = d.get("directActivityModeType")
+                is_raid = ACTIVITY_MODE_RAID in modes or direct == ACTIVITY_MODE_RAID
+                is_dungeon = ACTIVITY_MODE_DUNGEON in modes or direct == ACTIVITY_MODE_DUNGEON
+                raw[h] = [name, 1 if is_raid else 0, 1 if is_dungeon else 0]
+            for old in self._cache_dir.glob("activitymodes-*.json"):
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
-        return {int(h): name for h, name in raw.items() if name}
+
+        names: dict[int, str] = {}
+        raids: dict[str, set[int]] = {}
+        dungeons: dict[str, set[int]] = {}
+        for h, (name, is_raid, is_dungeon) in raw.items():
+            activity_hash = int(h)
+            names[activity_hash] = name
+            if is_raid:
+                raids.setdefault(_clean_activity_family_name(name), set()).add(activity_hash)
+            if is_dungeon:
+                dungeons.setdefault(_clean_activity_family_name(name), set()).add(activity_hash)
+        return names, raids, dungeons
 
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
@@ -126,6 +154,24 @@ class ManifestService:
         if not needle:
             return []
         return [(h, name) for h, name in self._activities.items() if needle in name.casefold()]
+
+    def raid_groups(self) -> dict[str, set[int]]:
+        """Raid name -> every activity hash for that raid (all versions). Used to
+        total a player's clears per raid for a raid.report-style breakdown."""
+        return self._raids
+
+    def dungeon_groups(self) -> dict[str, set[int]]:
+        """Dungeon name -> every activity hash for that dungeon (all versions)."""
+        return self._dungeons
+
+
+def _clean_activity_family_name(name: str) -> str:
+    """Collapse an activity's difficulty variants to one family name, so a player's
+    clears of all versions total together: "Vault of Glass: Master" and "Vault of
+    Glass: Standard" both become "Vault of Glass". Applies to raids and dungeons."""
+    base = name.split(":")[0]
+    base = re.sub(r"\s*\(.*\)\s*$", "", base)  # drop a trailing "(Master)" etc.
+    return base.strip()
 
 
 def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:

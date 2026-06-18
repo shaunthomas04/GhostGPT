@@ -11,9 +11,13 @@ Bungie does not expose live fireteam membership through the public API, so
 "scout my fireteam" is always served from the most recent relevant activity.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from ghostgpt.manifest import ManifestService
+
+# A full global Bungie name: "Guardian#1234" (display name + 1–4 digit code).
+_BUNGIE_NAME_RE = re.compile(r"^(.+)#(\d{1,4})$")
 
 # DestinyActivityModeType values users can scout by. Lookup is by keyword;
 # unrecognized / empty / "fireteam" phrasing falls back to mode 0 (any activity).
@@ -79,6 +83,41 @@ class ScoutedActivity:
 
 
 @dataclass(slots=True)
+class ClearStat:
+    """One activity family's lifetime record for a player (raid.report semantics).
+    Used for both raids and dungeons. `clears` is final-encounter completions
+    (checkpoint runs included); `fastest_seconds` is a verified start-to-finish full
+    clear — only set once the instances have been checked against their PGCRs."""
+
+    name: str
+    clears: int
+    fastest_seconds: int | None = None  # fastest verified full clear
+    full_clears_checked: bool = False   # were the instances PGCR-verified?
+
+
+@dataclass(slots=True)
+class ClearReport:
+    """raid.report-style breakdown for one activity kind (raid or dungeon): total
+    clears plus per-activity detail, cleared activities only, ordered by clears
+    descending. `verified` is True once fastest full-clear times are resolved."""
+
+    bungie_name: str
+    total_clears: int
+    entries: list["ClearStat"] = field(default_factory=list)
+    verified: bool = False
+
+
+@dataclass(slots=True)
+class ClearedInstance:
+    """One completed activity instance from a player's history — enough to look up
+    its PGCR and decide whether it was a full clear."""
+
+    activity: str          # the cleaned family name (raid or dungeon)
+    instance_id: str
+    duration_seconds: int
+
+
+@dataclass(slots=True)
 class PlayerExperience:
     """Deterministic experience summary for a single scouted player."""
 
@@ -139,6 +178,44 @@ def bungie_name(user_info: dict) -> str:
     if name and code is not None:
         return f"{name}#{int(code):04d}"
     return (user_info.get("displayName") or "").strip() or "Unknown Guardian"
+
+
+def parse_bungie_name(query: str) -> tuple[str, int] | None:
+    """Split "Guardian#1234" into (name, code), or None if it isn't a full Bungie
+    name. Used to decide whether to look a player up directly via the Bungie API
+    when they aren't in the scouted roster."""
+    match = _BUNGIE_NAME_RE.match(query.strip())
+    if match is None:
+        return None
+    return match.group(1).strip(), int(match.group(2))
+
+
+def best_membership(results: list[dict]) -> dict | None:
+    """Pick the canonical account from a SearchDestinyPlayerByBungieName result,
+    preferring the cross-save primary, then the first with a real membership id."""
+    valid = [m for m in results if str(m.get("membershipId", "") or "")]
+    if not valid:
+        return None
+    for member in valid:
+        if member.get("crossSaveOverride") and member["crossSaveOverride"] == member.get("membershipType"):
+            return member
+    return valid[0]
+
+
+def participant_from_membership(member: dict) -> Participant:
+    """A roster-less Participant for a player found by direct Bungie-name lookup
+    (no activity context, so the per-activity stats are zero)."""
+    return Participant(
+        bungie_name=bungie_name(member),
+        membership_id=str(member.get("membershipId", "") or ""),
+        membership_type=int(member.get("membershipType", 0) or 0),
+        character_id="",
+        character_class="",
+        kills=0,
+        deaths=0,
+        assists=0,
+        completed=False,
+    )
 
 
 def _stat(values: dict, key: str) -> float:
@@ -218,6 +295,80 @@ def parse_experience(
         pvp_kd=pvp_kd,
         rating=rate_experience(raid_clears, dungeon_clears, total_activities),
     )
+
+
+def build_clear_report(
+    aggregates: list[dict], groups: dict[str, set[int]], name: str
+) -> ClearReport:
+    """Total a player's clears per activity family (raid OR dungeon) from their
+    AggregateActivityStats (one payload per character), summing every version's
+    completions into the family. `clears` counts final-encounter completions —
+    checkpoint runs included, matching raid.report's "Clears". Fastest full-clear
+    times are NOT taken from the aggregate stat (it's polluted by checkpoint
+    completions); they're filled in separately by verifying instances against their
+    PGCRs. Only families with a clear appear."""
+    completions: dict[int, int] = {}
+    for aggregate in aggregates:
+        for entry in aggregate.get("activities", []) or []:
+            activity_hash = int(entry.get("activityHash", 0) or 0)
+            completions[activity_hash] = completions.get(activity_hash, 0) + int(
+                _stat(entry.get("values", {}), "activityCompletions")
+            )
+
+    entries: list[ClearStat] = []
+    total = 0
+    for family_name, hashes in groups.items():
+        clears = sum(completions.get(h, 0) for h in hashes)
+        if clears <= 0:
+            continue
+        total += clears
+        entries.append(ClearStat(name=family_name, clears=clears))
+    entries.sort(key=lambda e: e.clears, reverse=True)
+    return ClearReport(bungie_name=name, total_clears=total, entries=entries)
+
+
+def collect_cleared_instances(
+    history_pages: list[dict], groups: dict[str, set[int]]
+) -> list[ClearedInstance]:
+    """Pull completed instances out of activity-history pages, tagging each with its
+    activity family (raid or dungeon) and wall-clock duration. Used to find the
+    fastest full clear."""
+    hash_to_family = {h: name for name, hashes in groups.items() for h in hashes}
+    instances: list[ClearedInstance] = []
+    for page in history_pages:
+        for activity in page.get("activities", []) or []:
+            details = activity.get("activityDetails", {})
+            family = hash_to_family.get(int(details.get("referenceId", 0) or 0))
+            if family is None:
+                continue
+            values = activity.get("values", {})
+            if _stat(values, "completed") <= 0:
+                continue
+            instance_id = str(details.get("instanceId", "") or "")
+            if not instance_id:
+                continue
+            instances.append(
+                ClearedInstance(
+                    activity=family,
+                    instance_id=instance_id,
+                    duration_seconds=int(_stat(values, "activityDurationSeconds")),
+                )
+            )
+    return instances
+
+
+def pgcr_is_full_clear(pgcr: dict) -> bool:
+    """True if the activity was run start-to-finish (not a checkpoint join)."""
+    return bool(pgcr.get("activityWasStartedFromBeginning", False))
+
+
+def pgcr_duration_seconds(pgcr: dict) -> int:
+    """The activity's wall-clock duration from its PGCR (shared across entries)."""
+    for entry in pgcr.get("entries", []) or []:
+        duration = _stat(entry.get("values", {}), "activityDurationSeconds")
+        if duration:
+            return int(duration)
+    return 0
 
 
 def count_activity_completions(

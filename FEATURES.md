@@ -71,6 +71,18 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Player analysis — `analyze_player` (raid/dungeon clears, total activities,
       PvP K/D, Beginner→Expert rating; optional specific-activity clear count via
       AggregateActivityStats) and `rank_players` (rank the roster by experience).
+- [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
+      Per activity: CLEARS = final-encounter completions (checkpoint runs included,
+      from AggregateActivityStats) and FASTEST = a verified start-to-finish full
+      clear (resolved by checking each instance's PGCR `activityWasStartedFromBeginning`,
+      shortest-first, bounded). Activities with only checkpoint completions are
+      flagged "no full clear". Raid and dungeon clears feed the experience rating
+      instead of Bungie's unreliable merged mode stats. The two tools share one
+      generic clear-report engine (`build_clear_report` + family groups from the
+      manifest).
+- [x] Direct player lookup — when a player isn't in the roster but a full Bungie
+      name (Guardian#1234) is given, look them up via SearchDestinyPlayerByBungieName
+      and analyze/raid-report them directly; otherwise report "can't find them".
 
 ## Activities / World State (read-only)
 - [ ] Weekly activities — this week's raids/dungeons + reset countdown, and a
