@@ -130,6 +130,42 @@ class PlayerExperience:
     rating: str               # one of the RATING_* tiers
 
 
+# Trials of Osiris skill tiers (competitive, so win rate + K/D rather than clears).
+TRIALS_UNRATED = "Not enough Trials games to rate"
+TRIALS_BELOW_AVERAGE = "Below average"
+TRIALS_AVERAGE = "Average"
+TRIALS_ABOVE_AVERAGE = "Above average"
+TRIALS_EXCELLENT = "Excellent"
+
+
+# Bungie has no single all-time "Trials flawless" metric. Instead the count is split
+# across eras, each a CUMULATIVE counter for a distinct, non-overlapping date range.
+# Summing them gives a true all-time flawless total. The weekly/episodic-scoped
+# variants ("...this week", "...this Episode") are deliberately excluded so we never
+# double-count. Verified against live profiles via diagnose_trials.py.
+TRIALS_FLAWLESS_METRICS: tuple[int, ...] = (
+    2590760275,  # "Flawless Tickets" — Trials of the Nine (Season 1+)
+    1765255052,  # "Flawless Tickets" — Trials of Osiris (Season 10 → Episode 2)
+    3273582723,  # "Flawless Lighthouse Passages" — Trials of Osiris (Episode 3+)
+)
+
+
+@dataclass(slots=True)
+class TrialsReport:
+    """A player's lifetime Trials of Osiris performance (all characters merged)."""
+
+    bungie_name: str
+    matches: int
+    wins: int
+    win_rate: float       # 0..1
+    kills: int
+    deaths: int
+    assists: int
+    kd: float
+    rating: str           # one of the TRIALS_* tiers
+    flawless: int | None = None  # flawless runs; None when metrics are private
+
+
 def resolve_mode(activity_type: str) -> tuple[int, str]:
     """(Bungie mode id, label) for a scouting request. Empty, fireteam phrasing,
     or anything unrecognized → (0, "activity"), meaning "most recent of any kind"."""
@@ -294,6 +330,66 @@ def parse_experience(
         total_activities=total_activities,
         pvp_kd=pvp_kd,
         rating=rate_experience(raid_clears, dungeon_clears, total_activities),
+    )
+
+
+def rate_trials(kd: float, win_rate: float, matches: int) -> str:
+    """Deterministic Trials skill tier. K/D drives it (individual skill); a high win
+    rate is required for the top tier so a stat-padder with few wins isn't "Excellent".
+    Fixed thresholds so the same record always rates the same."""
+    if matches < 10:
+        return TRIALS_UNRATED
+    if kd >= 1.5 and win_rate >= 0.5:
+        return TRIALS_EXCELLENT
+    if kd >= 1.15:
+        return TRIALS_ABOVE_AVERAGE
+    if kd >= 0.9:
+        return TRIALS_AVERAGE
+    return TRIALS_BELOW_AVERAGE
+
+
+def read_flawless(profile: dict) -> int | None:
+    """All-time Trials flawless-run count from a profile's Metrics component
+    (component 1100), summed across every era metric (see TRIALS_FLAWLESS_METRICS) so
+    a player's whole Trials history counts — not just the current era. None when the
+    metrics are private or expose none of the flawless counters (so the report can
+    omit the line rather than show a misleading 0)."""
+    metrics = (profile.get("metrics", {}) or {}).get("data", {}).get("metrics", {}) or {}
+    if not metrics:
+        return None
+    nodes = [metrics[str(h)] for h in TRIALS_FLAWLESS_METRICS if str(h) in metrics]
+    if not nodes:
+        return None
+    return sum(int(n.get("objectiveProgress", {}).get("progress", 0) or 0) for n in nodes)
+
+
+def build_trials_report(history_pages: list[dict], name: str) -> TrialsReport:
+    """Aggregate a player's Trials of Osiris record from their mode-84 activity
+    history (the source community stat sites use — Bungie's GetHistoricalStats has no
+    Trials lifetime block). Each activity is one match; a win is `standing` == 0
+    ("Victory"). K/D and win rate come from the summed totals."""
+    kills = deaths = assists = matches = wins = 0
+    for page in history_pages:
+        for activity in page.get("activities", []) or []:
+            values = activity.get("values", {})
+            matches += 1
+            kills += int(_stat(values, "kills"))
+            deaths += int(_stat(values, "deaths"))
+            assists += int(_stat(values, "assists"))
+            if "standing" in values and _stat(values, "standing") == 0:
+                wins += 1
+    kd = round(kills / deaths, 2) if deaths else float(kills)
+    win_rate = round(wins / matches, 3) if matches else 0.0
+    return TrialsReport(
+        bungie_name=name,
+        matches=matches,
+        wins=wins,
+        win_rate=win_rate,
+        kills=kills,
+        deaths=deaths,
+        assists=assists,
+        kd=kd,
+        rating=rate_trials(kd, win_rate, matches),
     )
 
 

@@ -71,6 +71,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Player analysis — `analyze_player` (raid/dungeon clears, total activities,
       PvP K/D, Beginner→Expert rating; optional specific-activity clear count via
       AggregateActivityStats) and `rank_players` (rank the roster by experience).
+- [x] Trials of Osiris report — `trials_report` (competitive shape: matches, win
+      rate, K/D, flawless runs, skill rating Below average→Excellent). Aggregated
+      from mode-84 match history (Bungie has no Trials lifetime stat block); flawless
+      count from the Metrics component (1100), omitted when a player's metrics are
+      private.
 - [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
       Per activity: CLEARS = final-encounter completions (checkpoint runs included,
       from AggregateActivityStats) and FASTEST = a verified start-to-finish full
@@ -80,6 +85,16 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       instead of Bungie's unreliable merged mode stats. The two tools share one
       generic clear-report engine (`build_clear_report` + family groups from the
       manifest).
+- [x] Specific-activity report — `activity_report` (player + activity name). Uses
+      the manifest raid/dungeon family tables to auto-detect whether the named
+      activity is a raid or dungeon, then reports just that activity's clears +
+      verified fastest full clear. Deterministic fuzzy name matching (difflib;
+      "salvations edge" → "Salvation's Edge") plus a shorthand alias table
+      ("vog" → "Vault of Glass").
+- [x] Roster-first resolution — report tools resolve a player by checking the recent
+      fireteam first (auto-scouting the most recent activity if no roster is cached,
+      and fuzzy-matching the name), then fall back to direct Bungie-name lookup. The
+      CLI also preloads the last fireteam into session memory on startup.
 - [x] Direct player lookup — when a player isn't in the roster but a full Bungie
       name (Guardian#1234) is given, look them up via SearchDestinyPlayerByBungieName
       and analyze/raid-report them directly; otherwise report "can't find them".

@@ -13,7 +13,8 @@ Node mapping (CLAUDE.md):
   equipment_transfer  → remove_item / remove_all_items / move_item /
                         pull_from_postmaster
   player_scouting     → scout_players / analyze_player / raid_report /
-                        dungeon_report / rank_players
+                        dungeon_report / trials_report / activity_report /
+                        rank_players
 """
 
 import asyncio
@@ -23,7 +24,7 @@ from typing import Any
 
 from langchain_core.tools import tool
 
-from ghostgpt.bungie_service import COMPONENT_CHARACTERS, BungieAPIError
+from ghostgpt.bungie_service import COMPONENT_CHARACTERS, COMPONENT_METRICS, BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.inventory import (
     VAULT,
@@ -40,9 +41,12 @@ from ghostgpt.scouting import (
     Participant,
     PlayerExperience,
     ScoutedActivity,
+    TrialsReport,
     best_membership,
     build_clear_report,
+    build_trials_report,
     collect_cleared_instances,
+    read_flawless,
     count_activity_completions,
     is_fireteam_request,
     parse_bungie_name,
@@ -325,10 +329,61 @@ def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | N
     return by_handle[best[0]] if best else None
 
 
+async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> ScoutedActivity | None:
+    """Find the user's most recent (optionally mode-filtered) activity, read its
+    roster, and cache it on the session. Returns the roster, or None if no character
+    or activity was found. Shared by the scout_players tool, startup preloading, and
+    on-demand resolution."""
+    if not ctx.characters:
+        await refresh_profile(ctx)
+    if not ctx.characters:
+        return None
+
+    mode, label = resolve_mode(activity_type)
+    # The most recent matching activity may be on any character, so check each and
+    # keep the newest by period (Bungie returns newest-first per character).
+    best: dict[str, Any] | None = None
+    for char in ctx.characters.values():
+        history = await ctx.service.get_activity_history(
+            ctx.membership_type, ctx.membership_id, char.character_id, mode=mode, count=5
+        )
+        for activity in history.get("activities", []) or []:
+            if best is None or activity.get("period", "") > best.get("period", ""):
+                best = activity
+    if best is None:
+        return None
+    activity_id = str(best.get("activityDetails", {}).get("instanceId", "") or "")
+    if not activity_id:
+        return None
+
+    pgcr = await ctx.service.get_post_game_carnage_report(activity_id)
+    roster = parse_pgcr(pgcr, activity_id, label, ctx.manifest)
+    roster.from_fireteam_request = is_fireteam_request(activity_type)
+    ctx.last_scout = roster
+    ctx.player_analyses = {}  # new roster → discard stale per-player caches
+    ctx.raid_reports = {}
+    ctx.dungeon_reports = {}
+    ctx.trials_reports = {}
+    ctx.player_aggregates = {}
+    return roster
+
+
+async def preload_fireteam(ctx: SessionContext) -> ScoutedActivity | None:
+    """Best-effort: load the most recent activity's roster into session memory at
+    startup, so the user can immediately ask about teammates by name. Never raises."""
+    try:
+        return await _perform_scout(ctx, "")
+    except Exception:
+        return None
+
+
 async def _resolve_player(ctx: SessionContext, query: str) -> Participant | None:
-    """Resolve a player to scout: first from the cached roster, then — when no one
-    is a reasonable match and the query is a full Bungie name ("Guardian#1234") —
-    by looking them up directly through the Bungie API."""
+    """Resolve a player to scout. Order (per the desired pipeline): check the recent
+    fireteam first — scouting the most recent activity if we don't have a roster yet
+    and the query is a plain name — then, for a full Bungie name ("Guardian#1234"),
+    look them up directly through the Bungie API."""
+    if ctx.last_scout is None and query.strip() and parse_bungie_name(query) is None:
+        await _perform_scout(ctx, "")  # pull the recent fireteam to match against
     if ctx.last_scout is not None:
         roster_match = _resolve_participant(ctx.last_scout, query)
         if roster_match is not None:
@@ -362,6 +417,52 @@ def _unresolved_player_message(ctx: SessionContext, query: str) -> str:
         "Scout a roster first (ask who was in your last activity), or give me a "
         "full Bungie name like Guardian#1234."
     )
+
+
+# Community shorthand → the activity's full name, checked before fuzzy matching
+# (edit-distance can't recover an abbreviation like "vog" from "Vault of Glass").
+# The target only needs to be close enough for the fuzzy step to land on the
+# manifest's exact display name.
+_ACTIVITY_ALIASES: dict[str, str] = {
+    "vog": "Vault of Glass",
+    "dsc": "Deep Stone Crypt",
+    "kf": "King's Fall",
+    "gos": "Garden of Salvation",
+    "votd": "Vow of the Disciple",
+    "vow": "Vow of the Disciple",
+    "ron": "Root of Nightmares",
+    "se": "Salvation's Edge",
+    "ce": "Crota's End",
+    "lw": "Last Wish",
+    "scourge": "Scourge of the Past",
+    "eow": "Leviathan, Eater of Worlds",
+    "sos": "Leviathan, Spire of Stars",
+    "gotd": "Ghosts of the Deep",
+    "potd": "Pit of Heresy",
+    "poh": "Pit of Heresy",
+    "sotw": "Spire of the Watcher",
+    "votw": "Spire of the Watcher",
+    "duality": "Duality",
+    "prophecy": "Prophecy",
+    "shattered": "Shattered Throne",
+    "warlords": "Warlord's Ruin",
+    "vesper": "Vesper's Host",
+    "sundered": "Sundered Doctrine",
+}
+
+
+def _resolve_activity_family(ctx: SessionContext, query: str) -> tuple[str, str] | None:
+    """Map a raid/dungeon name to (canonical family name, kind) using the manifest's
+    activity tables as the lookup. Community shorthand ("vog", "dsc") is expanded
+    first, then the wording is fuzzy-matched to absorb typos. kind is "raid" or
+    "dungeon"; raids win a name tie. None if it's not a known raid or dungeon."""
+    raids = ctx.manifest.raid_groups()
+    dungeons = ctx.manifest.dungeon_groups()
+    target = _ACTIVITY_ALIASES.get(query.strip().casefold(), query)
+    resolved = _fuzzy_resolve(target, list(raids) + list(dungeons))
+    if resolved is None:
+        return None
+    return (resolved, "raid") if resolved in raids else (resolved, "dungeon")
 
 
 def _fmt_duration(seconds: int) -> str:
@@ -418,8 +519,16 @@ async def _specific_activity_clears(
 # raids (mode 4) and dungeons (mode 82).
 MODE_RAID = 4
 MODE_DUNGEON = 82
+MODE_TRIALS = 84
+# Clear-report kinds → (history mode, display label). Each kind has a matching
+# manifest *_groups() method and a per-session cache on the SessionContext.
+_CLEAR_KINDS: dict[str, tuple[int, str]] = {
+    "raid": (MODE_RAID, "Raid"),
+    "dungeon": (MODE_DUNGEON, "Dungeon"),
+}
 _MAX_HISTORY_PAGES = 3        # 250 activities/page — covers all but the most prolific
 _MAX_PGCR_CHECKS = 25         # scan shortest-first; the fastest full clear is early
+_MAX_TRIALS_PAGES = 10        # ~2500 Trials matches/character — plenty for K/D + win rate
 
 
 async def _player_character_ids(ctx: SessionContext, participant: Participant) -> list[str]:
@@ -434,12 +543,13 @@ async def _player_character_ids(ctx: SessionContext, participant: Participant) -
 
 
 async def _history_pages(
-    ctx: SessionContext, participant: Participant, char_ids: list[str], mode: int
+    ctx: SessionContext, participant: Participant, char_ids: list[str], mode: int,
+    max_pages: int = _MAX_HISTORY_PAGES,
 ) -> list[dict[str, Any]]:
     """Paginated activity history for one mode across a player's characters."""
     pages: list[dict[str, Any]] = []
     for char_id in char_ids:
-        for page in range(_MAX_HISTORY_PAGES):
+        for page in range(max_pages):
             try:
                 history = await ctx.service.get_activity_history(
                     participant.membership_type, participant.membership_id,
@@ -474,6 +584,8 @@ async def _verify_fastest_clears(
         by_activity.setdefault(instance.activity, []).append(instance)
 
     for stat in report.entries:
+        if stat.full_clears_checked:
+            continue  # already resolved (e.g. by a prior activity_report call)
         # Shortest first (unknown/zero durations last) so the first full clear found
         # is the fastest one.
         candidates = sorted(
@@ -493,9 +605,15 @@ async def _verify_fastest_clears(
 
 
 def create_tools(ctx: SessionContext) -> list[Any]:
+    def _groups(kind: str) -> dict[str, set[int]]:
+        return ctx.manifest.raid_groups() if kind == "raid" else ctx.manifest.dungeon_groups()
+
+    def _cache(kind: str) -> dict[str, ClearReport]:
+        return ctx.raid_reports if kind == "raid" else ctx.dungeon_reports
+
     async def _aggregates_for(participant: Participant) -> list[dict[str, Any]]:
-        """A player's AggregateActivityStats, memoized per session (raid and dungeon
-        reports both read from it, so fetch the characters' stats only once)."""
+        """A player's AggregateActivityStats, memoized per session (every clear
+        report reads from it, so fetch the characters' stats only once)."""
         if participant.membership_id not in ctx.player_aggregates:
             ctx.player_aggregates[participant.membership_id] = await _player_aggregates(
                 ctx, participant
@@ -505,13 +623,37 @@ def create_tools(ctx: SessionContext) -> list[Any]:
     async def _clear_report_for(participant: Participant, kind: str) -> ClearReport:
         """Build (and cache) a player's per-activity clear report (kind = "raid" or
         "dungeon") from their aggregate stats. Empty when their profile is private."""
-        cache = ctx.raid_reports if kind == "raid" else ctx.dungeon_reports
+        cache = _cache(kind)
         cached = cache.get(participant.membership_id)
         if cached is not None:
             return cached
-        groups = ctx.manifest.raid_groups() if kind == "raid" else ctx.manifest.dungeon_groups()
-        report = build_clear_report(await _aggregates_for(participant), groups, participant.bungie_name)
+        report = build_clear_report(await _aggregates_for(participant), _groups(kind), participant.bungie_name)
         cache[participant.membership_id] = report
+        return report
+
+    async def _trials_report_for(participant: Participant) -> TrialsReport:
+        """Build (and cache) a player's Trials of Osiris report by aggregating their
+        mode-84 match history across characters (Bungie's GetHistoricalStats has no
+        Trials lifetime block), plus a flawless count from the Metrics component.
+        Empty when their profile/history is private."""
+        cached = ctx.trials_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        try:
+            # One call covers character ids (for history) and metrics (for flawless).
+            profile = await ctx.service.get_profile(
+                participant.membership_type, participant.membership_id,
+                [COMPONENT_CHARACTERS, COMPONENT_METRICS],
+            )
+        except BungieAPIError:
+            profile = {}
+        char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
+        pages = await _history_pages(
+            ctx, participant, char_ids, MODE_TRIALS, max_pages=_MAX_TRIALS_PAGES
+        )
+        report = build_trials_report(pages, participant.bungie_name)
+        report.flawless = read_flawless(profile)
+        ctx.trials_reports[participant.membership_id] = report
         return report
 
     async def _experience_for(participant: Participant) -> PlayerExperience:
@@ -543,9 +685,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return exp
 
     async def _clear_report_text(participant: Participant, kind: str) -> str:
-        """Render a raid.report-style breakdown for one activity kind, verifying
-        fastest full clears on demand. Shared by raid_report and dungeon_report."""
-        label = "Raid" if kind == "raid" else "Dungeon"
+        """Render a raid.report-style breakdown for one activity kind (raid or
+        dungeon), verifying fastest full clears on demand."""
+        mode, label = _CLEAR_KINDS[kind]
         report = await _clear_report_for(participant, kind)
         if not report.entries:
             return (
@@ -554,9 +696,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             )
         if not report.verified:
             char_ids = await _player_character_ids(ctx, participant)
-            groups = ctx.manifest.raid_groups() if kind == "raid" else ctx.manifest.dungeon_groups()
-            mode = MODE_RAID if kind == "raid" else MODE_DUNGEON
-            await _verify_fastest_clears(ctx, participant, report, char_ids, groups, mode)
+            await _verify_fastest_clears(ctx, participant, report, char_ids, _groups(kind), mode)
 
         lines = [
             f"{participant.bungie_name} — {label} Report",
@@ -912,44 +1052,17 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         fireteam"): Bungie's API does NOT expose live fireteam membership, so pass
         activity_type="fireteam" and this falls back to the most recent activity,
         saying so. Always scout before analyze_player / rank_players."""
-        if not ctx.characters:
-            await refresh_profile(ctx)
-        if not ctx.characters:
-            return "I can't find any characters on this account."
-
-        mode, label = resolve_mode(activity_type)
-        fireteam = is_fireteam_request(activity_type)
-
-        # The most recent matching activity may be on any character, so check each
-        # and keep the newest by period (Bungie returns newest-first per character).
-        best: dict[str, Any] | None = None
-        for char in ctx.characters.values():
-            history = await ctx.service.get_activity_history(
-                ctx.membership_type, ctx.membership_id, char.character_id, mode=mode, count=5
-            )
-            for activity in history.get("activities", []) or []:
-                if best is None or activity.get("period", "") > best.get("period", ""):
-                    best = activity
-        if best is None:
+        roster = await _perform_scout(ctx, activity_type)
+        if roster is None:
+            if not ctx.characters:
+                return "I can't find any characters on this account."
+            mode, label = resolve_mode(activity_type)
             what = "activities" if mode == 0 else f"{label} activities"
             return f"I couldn't find any recent {what} in your history."
-
-        activity_id = str(best.get("activityDetails", {}).get("instanceId", "") or "")
-        if not activity_id:
-            return "Your most recent activity has no readable report."
-
-        pgcr = await ctx.service.get_post_game_carnage_report(activity_id)
-        roster = parse_pgcr(pgcr, activity_id, label, ctx.manifest)
-        roster.from_fireteam_request = fireteam
-        ctx.last_scout = roster
-        ctx.player_analyses = {}  # new roster → discard stale per-player analyses
-        ctx.raid_reports = {}
-        ctx.dungeon_reports = {}
-        ctx.player_aggregates = {}
-
         if not roster.participants:
             return "I pulled the activity but couldn't read any players from it."
 
+        fireteam = roster.from_fireteam_request
         lines: list[str] = []
         if fireteam:
             lines.append(
@@ -1056,6 +1169,82 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
         return await _clear_report_text(p, "dungeon")
 
+    @tool
+    async def trials_report(player: str = "") -> str:
+        """How good a player is at Trials of Osiris (Destiny's flagship competitive
+        PvP mode): lifetime matches, win rate, K/D, and a skill rating (Below average
+        / Average / Above average / Excellent). Use this for ANY question about a
+        player's Trials ability ("how good is X at Trials?", "is X cracked at Trials?",
+        "what's X's Trials K/D?", "is this player a sweat?"). Identify them by Bungie
+        name, position ("second"), or "last". A full Bungie name (Guardian#1234) is
+        looked up directly even if they weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _trials_report_for(p)
+        if report.matches == 0:
+            return (
+                f"{p.bungie_name} has no Trials of Osiris matches on record "
+                "(never played, or their profile is private)."
+            )
+        lines = [
+            f"{p.bungie_name} — Trials of Osiris",
+            f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
+            f"  K/D: {report.kd} ({report.kills} kills / {report.deaths} deaths)",
+            f"  Assists: {report.assists}",
+        ]
+        if report.flawless is not None:
+            lines.append(f"  Flawless runs (all-time): {report.flawless}")
+        lines.append(f"  Rating: {report.rating}")
+        return "\n".join(lines)
+
+    @tool
+    async def activity_report(player: str = "", activity: str = "") -> str:
+        """How good a player is at ONE specific raid or dungeon — it auto-detects
+        which. Use this whenever the user names a single activity: "how good is X at
+        Salvation's Edge?", "how many Prophecy clears does X have?", "what's X's
+        fastest King's Fall?". Reports that activity's CLEARS (final-encounter
+        completions) and FASTEST FULL CLEAR (verified start-to-finish, or "none" if
+        they've only done checkpoints). Identify the player by Bungie name, position
+        ("second"), or "last"; a full Bungie name is looked up directly. For a
+        player's WHOLE raid or dungeon history, use raid_report / dungeon_report."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        if not activity.strip():
+            return "Which raid or dungeon? Name one — e.g. \"Salvation's Edge\" or \"Prophecy\"."
+        match = _resolve_activity_family(ctx, activity)
+        if match is None:
+            return f"I don't recognize a raid or dungeon called '{activity}'."
+        family, kind = match
+
+        report = await _clear_report_for(p, kind)
+        entry = next((e for e in report.entries if e.name == family), None)
+        if entry is None:
+            return f"{p.bungie_name} has no {family} clears on record."
+        if not entry.full_clears_checked:
+            char_ids = await _player_character_ids(ctx, p)
+            mode = _CLEAR_KINDS[kind][0]
+            # Verify just this one activity (shares the cached ClearStat object).
+            await _verify_fastest_clears(
+                ctx, p, ClearReport(p.bungie_name, entry.clears, [entry]),
+                char_ids, {family: _groups(kind)[family]}, mode,
+            )
+
+        lines = [
+            f"{p.bungie_name} — {family} ({kind})",
+            f"  Clears (final-encounter completions): {entry.clears}",
+        ]
+        if entry.fastest_seconds:
+            lines.append(f"  Fastest full clear: {_fmt_duration(entry.fastest_seconds)}")
+        else:
+            lines.append("  Fastest full clear: none — completions were checkpoint-only")
+        return "\n".join(lines)
+
     return [
         get_characters,
         search_item,
@@ -1071,5 +1260,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         analyze_player,
         raid_report,
         dungeon_report,
+        trials_report,
+        activity_report,
         rank_players,
     ]

@@ -21,8 +21,8 @@ CONTENT_URL = "https://www.bungie.net"
 
 ITEM_TYPE_ARMOR = 2
 ITEM_TYPE_WEAPON = 3
-ACTIVITY_MODE_RAID = 4      # DestinyActivityModeType.Raid
-ACTIVITY_MODE_DUNGEON = 82  # DestinyActivityModeType.Dungeon
+ACTIVITY_MODE_RAID = 4       # DestinyActivityModeType.Raid
+ACTIVITY_MODE_DUNGEON = 82   # DestinyActivityModeType.Dungeon
 TIER_TYPE_EXOTIC = 6
 TIER_NAMES = {2: "Common", 3: "Rare", 4: "Legendary", 5: "Legendary", 6: "Exotic"}
 
@@ -47,8 +47,8 @@ class ManifestService:
         self._version: str = ""
         self._items: dict[int, ItemDef] = {}
         self._activities: dict[int, str] = {}      # hash -> activity name (scouting)
-        self._raids: dict[str, set[int]] = {}      # raid name -> its activity hashes
-        self._dungeons: dict[str, set[int]] = {}   # dungeon name -> its activity hashes
+        self._raids: dict[str, set[int]] = {}       # raid name -> its activity hashes
+        self._dungeons: dict[str, set[int]] = {}    # dungeon name -> its activity hashes
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -97,7 +97,7 @@ class ManifestService:
         by cleaned display name."""
         if not path:
             return {}, {}, {}
-        cache_file = self._cache_dir / f"activitymodes-{self._version}.json"
+        cache_file = self._cache_dir / f"activitymodes4-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
         else:
@@ -107,12 +107,16 @@ class ManifestService:
                 name = d.get("displayProperties", {}).get("name", "")
                 if not name:
                     continue
-                modes = d.get("activityModeTypes") or []
+                modes = set(d.get("activityModeTypes") or [])
                 direct = d.get("directActivityModeType")
-                is_raid = ACTIVITY_MODE_RAID in modes or direct == ACTIVITY_MODE_RAID
-                is_dungeon = ACTIVITY_MODE_DUNGEON in modes or direct == ACTIVITY_MODE_DUNGEON
-                raw[h] = [name, 1 if is_raid else 0, 1 if is_dungeon else 0]
-            for old in self._cache_dir.glob("activitymodes-*.json"):
+                if direct is not None:
+                    modes.add(direct)
+                raw[h] = [
+                    name,
+                    1 if ACTIVITY_MODE_RAID in modes else 0,
+                    1 if ACTIVITY_MODE_DUNGEON in modes else 0,
+                ]
+            for old in self._cache_dir.glob("activitymodes*-*.json"):
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
 
@@ -122,10 +126,11 @@ class ManifestService:
         for h, (name, is_raid, is_dungeon) in raw.items():
             activity_hash = int(h)
             names[activity_hash] = name
+            family = _clean_activity_family_name(name)
             if is_raid:
-                raids.setdefault(_clean_activity_family_name(name), set()).add(activity_hash)
+                raids.setdefault(family, set()).add(activity_hash)
             if is_dungeon:
-                dungeons.setdefault(_clean_activity_family_name(name), set()).add(activity_hash)
+                dungeons.setdefault(family, set()).add(activity_hash)
         return names, raids, dungeons
 
     @staticmethod

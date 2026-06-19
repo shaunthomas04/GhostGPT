@@ -12,7 +12,7 @@ from typing import Any
 
 from ghostgpt.bungie_service import CLASS_NAMES, PROFILE_COMPONENTS, BungieService
 from ghostgpt.manifest import TIER_NAMES, ManifestService
-from ghostgpt.scouting import ClearReport, PlayerExperience, ScoutedActivity
+from ghostgpt.scouting import ClearReport, PlayerExperience, ScoutedActivity, TrialsReport
 
 VAULT = "vault"
 POSTMASTER_BUCKET_HASH = 215593132  # the "Lost Items" / Postmaster bucket
@@ -66,6 +66,7 @@ class SessionContext:
     player_analyses: dict[str, PlayerExperience] = field(default_factory=dict)
     raid_reports: dict[str, ClearReport] = field(default_factory=dict)
     dungeon_reports: dict[str, ClearReport] = field(default_factory=dict)
+    trials_reports: dict[str, TrialsReport] = field(default_factory=dict)
     player_aggregates: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 

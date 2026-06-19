@@ -25,6 +25,7 @@ COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
 COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
 COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
 COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
+COMPONENT_METRICS = 1100               # tracked metrics (e.g. Trials flawless count)
 
 PROFILE_COMPONENTS = [
     COMPONENT_PROFILE_INVENTORY,

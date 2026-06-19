@@ -9,6 +9,7 @@ Two layers, both network-free:
 from typing import Any
 
 from ghostgpt.inventory import CharacterInfo, SessionContext
+from ghostgpt.manifest import _clean_activity_family_name
 from ghostgpt.scouting import (
     RATING_BEGINNER,
     RATING_EXPERIENCED,
@@ -16,6 +17,7 @@ from ghostgpt.scouting import (
     RATING_INTERMEDIATE,
     best_membership,
     build_clear_report,
+    build_trials_report,
     collect_cleared_instances,
     count_activity_completions,
     is_fireteam_request,
@@ -25,6 +27,8 @@ from ghostgpt.scouting import (
     pgcr_duration_seconds,
     pgcr_is_full_clear,
     rate_experience,
+    rate_trials,
+    read_flawless,
     resolve_mode,
 )
 from ghostgpt.tools import create_tools
@@ -50,7 +54,9 @@ class StubScoutManifest:
             "Prophecy": {6001},
             "Ghosts of the Deep": {6002, 6003},
         }
-        self._activities.update({6001: "Prophecy", 6002: "Ghosts of the Deep", 6003: "Ghosts of the Deep: Master"})
+        self._activities.update({
+            6001: "Prophecy", 6002: "Ghosts of the Deep", 6003: "Ghosts of the Deep: Master",
+        })
 
     def activity_name(self, activity_hash: int) -> str:
         return self._activities.get(activity_hash, f"[{activity_hash}]")
@@ -244,6 +250,63 @@ def test_parse_experience_no_pvp_record() -> None:
     assert exp.pvp_kd is None
 
 
+def _trials_match(kills: int, deaths: int, assists: int, won: bool) -> dict[str, Any]:
+    return {"values": {
+        "kills": _leaf(kills),
+        "deaths": _leaf(deaths),
+        "assists": _leaf(assists),
+        "standing": _leaf(0 if won else 1),  # 0 = Victory
+    }}
+
+
+def _trials_history(wins: int, losses: int, kills: int, deaths: int) -> list[dict[str, Any]]:
+    """One history page: `wins` won matches + `losses` lost ones, each contributing
+    `kills`/`deaths` so totals are easy to assert."""
+    matches = (
+        [_trials_match(kills, deaths, 2, won=True)] * wins
+        + [_trials_match(kills, deaths, 2, won=False)] * losses
+    )
+    return [{"activities": matches}]
+
+
+def test_build_trials_report_aggregates_match_history() -> None:
+    # 12 wins + 8 losses, each 6/4 → 120 kills / 80 deaths, K/D 1.5, win rate 0.6.
+    pages = _trials_history(wins=12, losses=8, kills=6, deaths=4)
+    report = build_trials_report(pages, "X#0001")
+
+    assert report.matches == 20 and report.wins == 12
+    assert report.kills == 120 and report.deaths == 80
+    assert report.kd == 1.5
+    assert report.win_rate == 0.6
+
+
+def test_read_flawless() -> None:
+    def metrics(**by_hash: int) -> dict:
+        data = {h: {"objectiveProgress": {"progress": v}} for h, v in by_hash.items()}
+        return {"metrics": {"data": {"metrics": data}}}
+
+    # Single current-era metric still works.
+    assert read_flawless(metrics(**{"3273582723": 7})) == 7
+    assert read_flawless(metrics(**{"3273582723": 0})) == 0
+    # All-time = sum across non-overlapping era metrics (the DeCaps#7424 case: all 20
+    # flawless were earned in the S10→Episode 2 era, which the current era reports 0).
+    assert read_flawless(metrics(**{"1765255052": 20, "3273582723": 0})) == 20
+    assert read_flawless(metrics(**{"2590760275": 3, "1765255052": 20, "3273582723": 5})) == 28
+    # Metrics private/absent, or none of the flawless metrics present → None (omit line).
+    assert read_flawless({}) is None
+    assert read_flawless({"metrics": {"data": {"metrics": {}}}}) is None
+    assert read_flawless({"metrics": {"data": {"metrics": {"999": {}}}}}) is None
+
+
+def test_rate_trials_tiers() -> None:
+    assert rate_trials(1.6, 0.55, 200) == "Excellent"
+    assert rate_trials(1.6, 0.40, 200) == "Above average"  # high K/D, low wins → not Excellent
+    assert rate_trials(1.2, 0.40, 200) == "Above average"
+    assert rate_trials(0.95, 0.40, 200) == "Average"
+    assert rate_trials(0.7, 0.40, 200) == "Below average"
+    assert rate_trials(2.0, 0.7, 5) == "Not enough Trials games to rate"
+
+
 def test_count_activity_completions_sums_matching_hashes() -> None:
     aggregates = [
         {"activities": [{"activityHash": 7001, "values": {"activityCompletions": _leaf(3)}}]},
@@ -291,6 +354,15 @@ def test_build_clear_report_groups_versions_and_counts_completions() -> None:
     # Fastest is NOT taken from the aggregate stat — it's resolved later via PGCRs.
     assert vog.fastest_seconds is None
     assert vog.full_clears_checked is False
+
+
+def test_clean_activity_family_name_strips_difficulty_labels() -> None:
+    assert _clean_activity_family_name("Vault of Glass: Master") == "Vault of Glass"
+    assert _clean_activity_family_name("King's Fall: Legend") == "King's Fall"
+    assert _clean_activity_family_name("Ghosts of the Deep (Master)") == "Ghosts of the Deep"
+    # Names without a difficulty suffix are left intact (commas, apostrophes).
+    assert _clean_activity_family_name("Salvation's Edge") == "Salvation's Edge"
+    assert _clean_activity_family_name("Leviathan, Eater of Worlds") == "Leviathan, Eater of Worlds"
 
 
 def test_collect_cleared_instances_keeps_completed_only() -> None:
@@ -517,6 +589,48 @@ async def test_dungeon_report_mirrors_raid_report() -> None:
     assert "Prophecy: 1 clears — no full clear (checkpoint completions only)" in result
 
 
+async def test_trials_report_tool() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {
+            "characters": {"data": {"char-px": {}}},
+            "metrics": {"data": {"metrics": {"3273582723": {"objectiveProgress": {"progress": 3}}}}},
+        }},
+        # 12 wins + 8 losses, each 6/4 → 120 kills / 80 deaths.
+        history_by_member={"px": _trials_history(wins=12, losses=8, kills=6, deaths=4)[0]["activities"]},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["trials_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Trials of Osiris" in result
+    assert "Matches: 20 (won 12, 60% win rate)" in result
+    assert "K/D: 1.5 (120 kills / 80 deaths)" in result
+    assert "Flawless runs (all-time): 3" in result
+    assert "Rating: Excellent" in result  # K/D 1.5, win rate 0.6
+
+
+async def test_trials_report_no_history() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-px": {}}}}},
+        history_by_member={"px": []},  # no Trials matches
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["trials_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Trials of Osiris matches" in result
+
+
 async def test_analyze_player_uses_aggregate_when_merged_raid_is_zero() -> None:
     # Reproduces the live bug: Bungie's merged "raid" stat reports 0, but the
     # aggregate activity stats show real clears. analyze_player must use the latter.
@@ -537,8 +651,146 @@ async def test_analyze_player_uses_aggregate_when_merged_raid_is_zero() -> None:
     assert "Raid clears: 7" in result
 
 
-async def test_analyze_player_without_scout_asks_to_scout_first() -> None:
+async def test_activity_report_auto_detects_raid() -> None:
+    history = {"px": [
+        {"activityDetails": {"referenceId": 9001, "instanceId": "se-full"},
+         "values": {"completed": _leaf(1.0), "activityDurationSeconds": _leaf(1500)}},
+    ]}
+    pgcrs = {"se-full": {"activityWasStartedFromBeginning": True,
+                         "entries": [{"values": {"activityDurationSeconds": _leaf(1500)}}]}}
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-px": {}}}}},
+        aggregates={("px", "char-px"): {"activities": [
+            {"activityHash": 9001, "values": {"activityCompletions": _leaf(3)}},
+        ]}},
+        history_by_member=history,
+        pgcr_by_id=pgcrs,
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    # "salvations edge" (no apostrophe) should still resolve, and classify as a raid.
+    result = await tools["activity_report"].ainvoke(
+        {"player": "Slizzy#1876", "activity": "salvations edge"}
+    )
+
+    assert "Salvation's Edge (raid)" in result
+    assert "Clears (final-encounter completions): 3" in result
+    assert "Fastest full clear: 25:00" in result
+
+
+async def test_activity_report_auto_detects_dungeon_and_flags_checkpoints() -> None:
+    history = {"px": [
+        {"activityDetails": {"referenceId": 6001, "instanceId": "proph-cp"},
+         "values": {"completed": _leaf(1.0), "activityDurationSeconds": _leaf(180)}},
+    ]}
+    pgcrs = {"proph-cp": {"activityWasStartedFromBeginning": False, "entries": []}}
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-px": {}}}}},
+        aggregates={("px", "char-px"): {"activities": [
+            {"activityHash": 6001, "values": {"activityCompletions": _leaf(2)}},
+        ]}},
+        history_by_member=history,
+        pgcr_by_id=pgcrs,
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["activity_report"].ainvoke(
+        {"player": "Slizzy#1876", "activity": "Prophecy"}
+    )
+
+    assert "Prophecy (dungeon)" in result
+    assert "Clears (final-encounter completions): 2" in result
+    assert "Fastest full clear: none" in result
+
+
+async def test_report_auto_scouts_and_fuzzy_matches_teammate_name() -> None:
+    # The user's case: a misspelled first name, no explicit scout. The pipeline must
+    # scout the recent fireteam and fuzzy-match the name — no full Bungie name given.
+    pgcr = {
+        "period": "2026-06-17T20:00:00Z",
+        "activityDetails": {"referenceId": 8001, "instanceId": "act-9", "mode": 4},
+        "entries": [
+            _entry("OniiSean", 5644, "oni"),
+            _entry("DeCaps", 7424, "dec", char_class="Hunter"),
+        ],
+    }
+    service = StubScoutService(
+        activities=[{"period": "2026-06-17T20:00:00Z",
+                     "activityDetails": {"instanceId": "act-9"}}],
+        pgcr=pgcr,
+        profile_by_member={"oni": {"characters": {"data": {"char-oni": {}}}}},
+        aggregates={("oni", "char-oni"): {"activities": [
+            {"activityHash": 8001, "values": {"activityCompletions": _leaf(4)}},
+        ]}},
+    )
+    tools = _tools(service)
+
+    # No scout_players call first; "onisean" must still resolve via auto-scout.
+    result = await tools["activity_report"].ainvoke(
+        {"player": "onisean", "activity": "vault of glass"}
+    )
+
+    assert "OniiSean#5644" in result
+    assert "Vault of Glass (raid)" in result
+    assert "Clears (final-encounter completions): 4" in result
+
+
+async def test_activity_report_resolves_alias_vog() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-px": {}}}}},
+        aggregates={("px", "char-px"): {"activities": [
+            {"activityHash": 8001, "values": {"activityCompletions": _leaf(9)}},
+        ]}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["activity_report"].ainvoke({"player": "Slizzy#1876", "activity": "vog"})
+
+    assert "Vault of Glass (raid)" in result
+    assert "Clears (final-encounter completions): 9" in result
+
+
+async def test_activity_report_rejects_unknown_activity() -> None:
     service = StubScoutService()
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["activity_report"].ainvoke(
+        {"player": "first", "activity": "Some Made-Up Strike"}
+    )
+
+    assert "don't recognize" in result.lower()
+
+
+async def test_analyze_player_auto_scouts_when_no_roster_yet() -> None:
+    # No explicit scout first — resolution should pull the recent fireteam itself,
+    # so "first" still resolves (to Ace from the default activity).
+    service = StubScoutService()
+    tools = _tools(service)
+
+    result = await tools["analyze_player"].ainvoke({"player": "first"})
+
+    assert "Ace#0001" in result
+
+
+async def test_analyze_player_asks_to_scout_when_no_activity_exists() -> None:
+    # Nothing to scout (no activity history) → fall back to the scout-first prompt.
+    service = StubScoutService(activities=[])
     tools = _tools(service)
 
     result = await tools["analyze_player"].ainvoke({"player": "first"})
