@@ -29,6 +29,7 @@ ACTIVITY_MODES: dict[str, tuple[int, str]] = {
     "crucible": (5, "Crucible"),
     "pvp": (5, "Crucible"),
     "gambit": (63, "Gambit"),
+    "iron banner": (19, "Iron Banner"),
     "nightfall": (16, "Nightfall"),
     "strike": (18, "Strike"),
     "story": (2, "Story"),
@@ -174,12 +175,14 @@ class TrialsReport:
 CRUCIBLE_OPPONENTS_DEFEATED_METRIC = 811894228
 
 
-# DestinyActivityModeType for the ranked Competitive playlist, plus the key Bungie
-# returns it under from GetHistoricalStats. The account-merge endpoint has no
-# competitive bucket, so it's read with characterId=0 (all characters merged,
+# DestinyActivityModeTypes for the single-playlist PvP reports, plus the key Bungie
+# returns each under from GetHistoricalStats. The account-merge endpoint has no
+# per-playlist bucket, so these are read with characterId=0 (all characters merged,
 # including deleted ones) for a true lifetime total.
 COMPETITIVE_MODE = 69
 _COMPETITIVE_KEY = "pvpCompetitive"
+IRON_BANNER_MODE = 19
+_IRON_BANNER_KEY = "ironBanner"
 
 
 @dataclass(slots=True)
@@ -454,13 +457,14 @@ def parse_crucible(stats: dict, name: str) -> CrucibleReport:
     )
 
 
-def parse_competitive(merged: dict, name: str) -> CrucibleReport:
-    """Build a CrucibleReport for the ranked Competitive playlist from a
-    GetHistoricalStats response fetched with characterId=0 — Bungie's all-characters
-    merged aggregate, which (unlike summing the player's *current* characters)
-    includes deleted characters, so it's a true lifetime total. Ratios come straight
-    from Bungie's own merged `killsDeathsRatio` / `killsDeathsAssists`."""
-    block = (merged.get(_COMPETITIVE_KEY, {}) or {}).get("allTime", {}) or {}
+def _parse_pvp_mode(merged: dict, key: str, name: str) -> CrucibleReport:
+    """Build a CrucibleReport from one playlist's block of a GetHistoricalStats
+    response fetched with characterId=0 — Bungie's all-characters merged aggregate,
+    which (unlike summing the player's *current* characters) includes deleted
+    characters, so it's a true lifetime total. Ratios come straight from Bungie's own
+    merged `killsDeathsRatio` / `killsDeathsAssists`. Shared by every single-playlist
+    PvP report (Competitive, Iron Banner)."""
+    block = (merged.get(key, {}) or {}).get("allTime", {}) or {}
     return _pvp_report(
         name,
         matches=int(_stat(block, "activitiesEntered")),
@@ -471,6 +475,39 @@ def parse_competitive(merged: dict, name: str) -> CrucibleReport:
         kd=round(float(_stat(block, "killsDeathsRatio")), 2),
         kda=round(float(_stat(block, "killsDeathsAssists")), 2),
     )
+
+
+def parse_competitive(merged: dict, name: str) -> CrucibleReport:
+    """Ranked Competitive playlist (mode 69) lifetime report."""
+    return _parse_pvp_mode(merged, _COMPETITIVE_KEY, name)
+
+
+def parse_iron_banner(merged: dict, name: str) -> CrucibleReport:
+    """Iron Banner (mode 19) lifetime report — same PvP shape as Competitive."""
+    return _parse_pvp_mode(merged, _IRON_BANNER_KEY, name)
+
+
+def aggregate_pvp_history(history_pages: list[dict], name: str) -> CrucibleReport:
+    """Build a CrucibleReport by summing a player's per-match activity history (one
+    activity = one match; a win is `standing` == 0). This is the fallback for when
+    Bungie's per-mode aggregate bucket is empty — a known API bug where per-playlist
+    stats come back blank for some accounts even though the matches exist
+    (Bungie-net/api issues #252, #1380). It's the same approach community PGCR
+    trackers use, bounded by however far back Bungie's activity history reaches (so it
+    can undercount very old play that the history endpoint no longer returns)."""
+    kills = deaths = assists = matches = wins = 0
+    for page in history_pages:
+        for activity in page.get("activities", []) or []:
+            values = activity.get("values", {})
+            matches += 1
+            kills += int(_stat(values, "kills"))
+            deaths += int(_stat(values, "deaths"))
+            assists += int(_stat(values, "assists"))
+            if "standing" in values and _stat(values, "standing") == 0:
+                wins += 1
+    kd = round(kills / deaths, 2) if deaths else float(kills)
+    kda = round((kills + assists / 2) / deaths, 2) if deaths else float(kills + assists / 2)
+    return _pvp_report(name, matches, wins, kills, deaths, assists, kd, kda)
 
 
 def parse_gambit(merged: dict, name: str) -> GambitReport:

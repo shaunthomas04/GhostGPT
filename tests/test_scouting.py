@@ -22,10 +22,12 @@ from ghostgpt.scouting import (
     count_activity_completions,
     is_fireteam_request,
     parse_bungie_name,
+    aggregate_pvp_history,
     parse_competitive,
     parse_crucible,
     parse_experience,
     parse_gambit,
+    parse_iron_banner,
     parse_pgcr,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
@@ -368,6 +370,43 @@ def test_parse_competitive_reads_merged_block() -> None:
 
 def test_parse_competitive_no_record() -> None:
     assert parse_competitive({}, "X#0001").matches == 0
+
+
+def _iron_banner(entered: int, won: int, kills: int, deaths: int, assists: int,
+                 kd: float = 0.0, kda: float = 0.0) -> dict[str, Any]:
+    """A GetHistoricalStats(modes=19, characterId=0) Iron Banner response."""
+    return {"ironBanner": {"allTime": {
+        "activitiesEntered": _leaf(entered),
+        "activitiesWon": _leaf(won),
+        "kills": _leaf(kills),
+        "deaths": _leaf(deaths),
+        "assists": _leaf(assists),
+        "killsDeathsRatio": _leaf(kd),
+        "killsDeathsAssists": _leaf(kda),
+    }}}
+
+
+def test_parse_iron_banner_reads_merged_block() -> None:
+    merged = _iron_banner(927, 481, 9759, 7817, 3562, kd=1.25, kda=1.48)
+    report = parse_iron_banner(merged, "Y#0001")
+
+    assert report.matches == 927 and report.wins == 481
+    assert report.win_rate == round(481 / 927, 3)
+    assert report.kills == 9759 and report.deaths == 7817 and report.assists == 3562
+    assert report.kd == 1.25 and report.kda == 1.48
+    # Empty block (player with no IB record) → matches 0.
+    assert parse_iron_banner({}, "Z#0001").matches == 0
+
+
+def test_aggregate_pvp_history_sums_matches() -> None:
+    # 12 wins + 8 losses, each 6/4 → 20 matches, 120 kills / 80 deaths, K/D 1.5.
+    pages = _trials_history(wins=12, losses=8, kills=6, deaths=4)
+    report = aggregate_pvp_history(pages, "X#0001")
+
+    assert report.matches == 20 and report.wins == 12
+    assert report.kills == 120 and report.deaths == 80
+    assert report.kd == 1.5 and report.win_rate == 0.6
+    assert aggregate_pvp_history([], "X#0001").matches == 0
 
 
 def _gambit(
@@ -847,6 +886,67 @@ async def test_competitive_report_no_record() -> None:
     result = await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
 
     assert "no Competitive matches" in result
+
+
+async def test_iron_banner_report_tool() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": _iron_banner(927, 481, 9759, 7817, 3562, kd=1.25, kda=1.48)},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["iron_banner_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Iron Banner (lifetime)" in result
+    assert "Matches: 927 (W/L 481-446, 52% win rate)" in result
+    assert "K/D: 1.25   KAD: 1.48" in result
+    assert "Kills: 9759   Deaths: 7817   Assists: 3562" in result
+    assert ("0", 19) in service.historical_calls
+
+
+async def test_iron_banner_report_no_record() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": {}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["iron_banner_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Iron Banner matches" in result
+
+
+async def test_iron_banner_report_history_fallback_when_bucket_empty() -> None:
+    # Reproduces the Bungie bug: the IB aggregate bucket is empty even though the
+    # player has IB matches. The report must fall back to mode-19 activity history.
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": {}},  # empty aggregate bucket (the bug)
+        profile_by_member={"px": {"characters": {"data": {"char-a": {}}}}},
+        # 12 wins + 8 losses, each 6/4 → 20 matches in history.
+        history_by_member={"px": _trials_history(wins=12, losses=8, kills=6, deaths=4)[0]["activities"]},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["iron_banner_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Iron Banner (lifetime)" in result
+    assert "Matches: 20 (W/L 12-8, 60% win rate)" in result
+    assert "K/D: 1.5" in result
+    # Fetched mode-19 history (the fallback), not just the empty aggregate.
+    assert ("char-a", 19) in service.history_calls
 
 
 async def test_gambit_report_tool() -> None:

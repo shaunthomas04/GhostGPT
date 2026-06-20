@@ -38,6 +38,7 @@ from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
 from ghostgpt.scouting import (
     COMPETITIVE_MODE,
     GAMBIT_MODE,
+    IRON_BANNER_MODE,
     ORDINALS,
     ClearReport,
     CrucibleReport,
@@ -46,6 +47,7 @@ from ghostgpt.scouting import (
     PlayerExperience,
     ScoutedActivity,
     TrialsReport,
+    aggregate_pvp_history,
     best_membership,
     build_clear_report,
     build_trials_report,
@@ -59,6 +61,7 @@ from ghostgpt.scouting import (
     parse_crucible,
     parse_experience,
     parse_gambit,
+    parse_iron_banner,
     parse_pgcr,
     participant_from_membership,
     pgcr_duration_seconds,
@@ -374,6 +377,7 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     ctx.trials_reports = {}
     ctx.crucible_reports = {}
     ctx.competitive_reports = {}
+    ctx.iron_banner_reports = {}
     ctx.gambit_reports = {}
     ctx.player_aggregates = {}
     return roster
@@ -540,6 +544,7 @@ _CLEAR_KINDS: dict[str, tuple[int, str]] = {
 _MAX_HISTORY_PAGES = 3        # 250 activities/page — covers all but the most prolific
 _MAX_PGCR_CHECKS = 25         # scan shortest-first; the fastest full clear is early
 _MAX_TRIALS_PAGES = 10        # ~2500 Trials matches/character — plenty for K/D + win rate
+_MAX_IRON_BANNER_PAGES = 10   # history fallback when Bungie's IB aggregate bucket is empty
 
 
 async def _player_character_ids(ctx: SessionContext, participant: Participant) -> list[str]:
@@ -706,6 +711,37 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             merged = {}
         report = parse_competitive(merged, participant.bungie_name)
         ctx.competitive_reports[participant.membership_id] = report
+        return report
+
+    async def _iron_banner_report_for(participant: Participant) -> CrucibleReport:
+        """Build (and cache) a player's lifetime Iron Banner report. Primary source is
+        GetHistoricalStats with characterId=0 (all-characters merge). Bungie's per-mode
+        aggregate bucket is empty for some accounts (a known API bug — issues #252 /
+        #1380), so when it returns nothing we fall back to summing the mode-19 activity
+        history, the same approach community PGCR trackers use."""
+        cached = ctx.iron_banner_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        try:
+            merged = await ctx.service.get_historical_stats(
+                participant.membership_type, participant.membership_id, "0", IRON_BANNER_MODE
+            )
+        except BungieAPIError:
+            merged = {}
+        report = parse_iron_banner(merged, participant.bungie_name)
+        if report.matches == 0:
+            try:
+                profile = await ctx.service.get_profile(
+                    participant.membership_type, participant.membership_id, [COMPONENT_CHARACTERS]
+                )
+            except BungieAPIError:
+                profile = {}
+            char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
+            pages = await _history_pages(
+                ctx, participant, char_ids, IRON_BANNER_MODE, max_pages=_MAX_IRON_BANNER_PAGES
+            )
+            report = aggregate_pvp_history(pages, participant.bungie_name)
+        ctx.iron_banner_reports[participant.membership_id] = report
         return report
 
     async def _gambit_report_for(participant: Participant) -> GambitReport:
@@ -1336,6 +1372,35 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ])
 
     @tool
+    async def iron_banner_report(player: str = "") -> str:
+        """How good a player is at IRON BANNER specifically (the recurring 6v6
+        Power-enabled Crucible event). Reports their LIFETIME Iron Banner matches,
+        win/loss, win rate, K/D, KAD, kills, deaths, and assists. Use this only when
+        the user names "Iron Banner" or "IB" ("how good is X at Iron Banner?", "X's IB
+        K/D?"). For general Crucible/PvP use crucible_report; for Trials use
+        trials_report. Identify the player by Bungie name, position ("second"), or
+        "last"; a full Bungie name (Guardian#1234) is looked up directly even if they
+        weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _iron_banner_report_for(p)
+        if report.matches == 0:
+            return (
+                f"{p.bungie_name} has no Iron Banner matches on record "
+                "(never played Iron Banner, or their profile is private)."
+            )
+        losses = report.matches - report.wins
+        return "\n".join([
+            f"{p.bungie_name} — Iron Banner (lifetime)",
+            f"  Matches: {report.matches} (W/L {report.wins}-{losses}, {round(report.win_rate * 100)}% win rate)",
+            f"  K/D: {report.kd}   KAD: {report.kda}",
+            f"  Kills: {report.kills}   Deaths: {report.deaths}   Assists: {report.assists}",
+        ])
+
+    @tool
     async def gambit_report(player: str = "") -> str:
         """How good a player is at GAMBIT (Destiny's PvEvP mode — bank motes, summon a
         Primeval, invade the enemy team). Reports LIFETIME matches, win/loss, invasion
@@ -1435,6 +1500,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         trials_report,
         crucible_report,
         competitive_report,
+        iron_banner_report,
         gambit_report,
         activity_report,
         rank_players,

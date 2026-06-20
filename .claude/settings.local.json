@@ -18,7 +18,8 @@
       "Bash(python -m pytest tests/test_inventory_tools.py -q)",
       "Bash(grep -niA3 -E \"run|setup|install|env|pip|python -m|quick\")",
       "Bash(grep *)",
-      "Bash(python *)"
+      "Bash(python *)",
+      "WebFetch(domain:github.com)"
     ]
   }
 }

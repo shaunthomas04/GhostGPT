@@ -76,8 +76,8 @@ Rules:
 PLAYER SCOUTING:
 - scout_players pulls the roster from the user's most recent activity and caches
   it. Pass activity_type ("raid", "dungeon", "trials", "pvp", "gambit",
-  "nightfall") to scout the most recent of that kind; leave it empty for the most
-  recent activity of any kind.
+  "iron banner", "nightfall") to scout the most recent of that kind; leave it empty
+  for the most recent activity of any kind.
 - FIRETEAM: Bungie's API does NOT expose live fireteam membership. When asked
   "who's in my fireteam?", "show/analyze my fireteam", call scout_players with
   activity_type="fireteam" — it explains the limitation and falls back to the most
@@ -110,6 +110,9 @@ PLAYER SCOUTING:
     "X's competitive K/D?"). Reports LIFETIME competitive matches, win/loss, win rate,
     K/D, KAD, kills, deaths, assists (scoped to ranked only, not all PvP). For general
     PvP use crucible_report instead.
+  - iron_banner_report — for IRON BANNER specifically (the 6v6 Power-enabled event).
+    Use ONLY when the user says "Iron Banner" or "IB". Lifetime matches, win/loss, win
+    rate, K/D, KAD, kills, deaths, assists. For general PvP use crucible_report.
   - gambit_report — for GAMBIT (the PvEvP mode) ability ("how good is X at Gambit?",
     "X's invasion kills?", "is X a good invader?"). LIFETIME matches, win/loss,
     invasion kills (Guardians), motes deposited/denied, Primeval damage, and PvE mob

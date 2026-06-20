@@ -90,6 +90,16 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       veteran). Ratios come straight from Bungie's merged killsDeathsRatio /
       killsDeathsAssists. No skill rating. The LLM routes "competitive"/"comp"/
       "ranked" here; general PvP stays on `crucible_report`.
+- [x] Iron Banner report — `iron_banner_report` (mode 19). LIFETIME matches,
+      win/loss, win rate, K/D, KAD, kills, deaths, assists. Primary source is the
+      characterId=0 all-characters merge (shares `_parse_pvp_mode` with Competitive);
+      no IB-specific stats exist, so it's the Competitive shape scoped to IB. FALLBACK:
+      Bungie's per-mode aggregate bucket is EMPTY for some accounts (a known API bug —
+      Bungie-net/api #252, #1380; the same accounts have allPvP data but a blank
+      ironBanner bucket), so when the bucket returns 0 matches we aggregate the mode-19
+      activity history instead (`aggregate_pvp_history`). That recovers most of the
+      record but is bounded by how far Bungie's history reaches (can undercount very
+      old play vs PGCR-banking trackers). The LLM routes "Iron Banner"/"IB" here.
 - [x] Gambit report — `gambit_report` (PvEvP). LIFETIME matches, win/loss, invasion
       kills (Guardians), motes deposited/denied, Primeval damage, PvE mob kills. Read
       via GetHistoricalStats characterId=0 (all-characters merge; the merged
