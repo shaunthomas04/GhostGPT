@@ -204,6 +204,36 @@ class CrucibleReport:
     opponents_defeated: int | None = None
 
 
+# DestinyActivityModeType for Gambit + the key Bungie returns it under. Like
+# Competitive, it's read with characterId=0 (all-characters merge, deleted included);
+# the merged account `allPvECompetitive` bucket is unreliable (reports 0).
+GAMBIT_MODE = 63
+_GAMBIT_KEY = "pvecomp_gambit"
+
+
+@dataclass(slots=True)
+class GambitReport:
+    """A player's lifetime Gambit performance (all characters merged). Gambit mixes
+    PvE and PvP, so there's deliberately no single K/D: mob kills (PvE adds) and
+    invasion kills (Guardians) are kept separate, alongside the mode-defining mote and
+    primeval stats. `invasions`/`blockers_sent` are 0 for players whose Gambit play
+    predates Bungie tracking them, so the report omits those lines when they're 0."""
+
+    bungie_name: str
+    matches: int
+    wins: int
+    win_rate: float       # 0..1
+    mob_kills: int        # PvE combatants killed
+    invasion_kills: int   # Guardians killed while invading
+    deaths: int
+    assists: int
+    motes_deposited: int
+    motes_denied: int     # motes denied by killing mote-carrying invaders/enemies
+    primeval_damage: int
+    invasions: int        # era-dependent (0 on older accounts)
+    blockers_sent: int    # small+medium+large; era-dependent (0 on older accounts)
+
+
 def resolve_mode(activity_type: str) -> tuple[int, str]:
     """(Bungie mode id, label) for a scouting request. Empty, fireteam phrasing,
     or anything unrecognized → (0, "activity"), meaning "most recent of any kind"."""
@@ -440,6 +470,33 @@ def parse_competitive(merged: dict, name: str) -> CrucibleReport:
         assists=int(_stat(block, "assists")),
         kd=round(float(_stat(block, "killsDeathsRatio")), 2),
         kda=round(float(_stat(block, "killsDeathsAssists")), 2),
+    )
+
+
+def parse_gambit(merged: dict, name: str) -> GambitReport:
+    """Build a GambitReport from a GetHistoricalStats response fetched with
+    characterId=0 (all-characters merge, deleted characters included — the merged
+    account `allPvECompetitive` bucket reports 0, so it can't be used)."""
+    block = (merged.get(_GAMBIT_KEY, {}) or {}).get("allTime", {}) or {}
+    matches = int(_stat(block, "activitiesEntered"))
+    blockers = sum(
+        int(_stat(block, k))
+        for k in ("smallBlockersSent", "mediumBlockersSent", "largeBlockersSent")
+    )
+    return GambitReport(
+        bungie_name=name,
+        matches=matches,
+        wins=int(_stat(block, "activitiesWon")),
+        win_rate=round(int(_stat(block, "activitiesWon")) / matches, 3) if matches else 0.0,
+        mob_kills=int(_stat(block, "mobKills")),
+        invasion_kills=int(_stat(block, "invasionKills")),
+        deaths=int(_stat(block, "deaths")),
+        assists=int(_stat(block, "assists")),
+        motes_deposited=int(_stat(block, "motesDeposited")),
+        motes_denied=int(_stat(block, "motesDenied")),
+        primeval_damage=int(_stat(block, "primevalDamage")),
+        invasions=int(_stat(block, "invasions")),
+        blockers_sent=blockers,
     )
 
 

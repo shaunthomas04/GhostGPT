@@ -90,6 +90,13 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       veteran). Ratios come straight from Bungie's merged killsDeathsRatio /
       killsDeathsAssists. No skill rating. The LLM routes "competitive"/"comp"/
       "ranked" here; general PvP stays on `crucible_report`.
+- [x] Gambit report — `gambit_report` (PvEvP). LIFETIME matches, win/loss, invasion
+      kills (Guardians), motes deposited/denied, Primeval damage, PvE mob kills. Read
+      via GetHistoricalStats characterId=0 (all-characters merge; the merged
+      `allPvECompetitive` bucket reports 0). Deliberately NO single K/D — mob (PvE)
+      and invasion (Guardian) kills are kept separate since Gambit `kills` is mostly
+      PvE adds. `invasions`/`blockers_sent` are era-dependent (0 on older accounts),
+      so those lines are omitted when 0. No skill rating.
 - [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
       Per activity: CLEARS = final-encounter completions (checkpoint runs included,
       from AggregateActivityStats) and FASTEST = a verified start-to-finish full

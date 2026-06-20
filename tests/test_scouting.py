@@ -25,6 +25,7 @@ from ghostgpt.scouting import (
     parse_competitive,
     parse_crucible,
     parse_experience,
+    parse_gambit,
     parse_pgcr,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
@@ -367,6 +368,48 @@ def test_parse_competitive_reads_merged_block() -> None:
 
 def test_parse_competitive_no_record() -> None:
     assert parse_competitive({}, "X#0001").matches == 0
+
+
+def _gambit(
+    entered: int, won: int, mob_kills: int, invasion_kills: int, deaths: int,
+    assists: int, deposited: int, denied: int, primeval: int,
+    invasions: int = 0, blockers: int = 0,
+) -> dict[str, Any]:
+    """A GetHistoricalStats(modes=63, characterId=0) Gambit response."""
+    return {"pvecomp_gambit": {"allTime": {
+        "activitiesEntered": _leaf(entered),
+        "activitiesWon": _leaf(won),
+        "mobKills": _leaf(mob_kills),
+        "invasionKills": _leaf(invasion_kills),
+        "deaths": _leaf(deaths),
+        "assists": _leaf(assists),
+        "motesDeposited": _leaf(deposited),
+        "motesDenied": _leaf(denied),
+        "primevalDamage": _leaf(primeval),
+        "invasions": _leaf(invasions),
+        # Blockers are summed across sizes; put it all in "small" for the test.
+        "smallBlockersSent": _leaf(blockers),
+    }}}
+
+
+def test_parse_gambit_reads_merged_block() -> None:
+    merged = _gambit(214, 105, 6028, 344, 417, 2356, 5395, 500, 2997215)
+    report = parse_gambit(merged, "X#0001")
+
+    assert report.matches == 214 and report.wins == 105
+    assert report.win_rate == round(105 / 214, 3)
+    assert report.mob_kills == 6028 and report.invasion_kills == 344
+    assert report.motes_deposited == 5395 and report.motes_denied == 500
+    assert report.primeval_damage == 2997215
+    assert report.invasions == 0 and report.blockers_sent == 0  # older-era account
+
+
+def test_parse_gambit_sums_blockers_and_no_record() -> None:
+    merged = _gambit(745, 360, 26690, 758, 1600, 10549, 21905, 868, 76266664,
+                     invasions=193, blockers=594)
+    report = parse_gambit(merged, "Y#0001")
+    assert report.invasions == 193 and report.blockers_sent == 594
+    assert parse_gambit({}, "Z#0001").matches == 0
 
 
 def test_read_opponents_defeated() -> None:
@@ -804,6 +847,65 @@ async def test_competitive_report_no_record() -> None:
     result = await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
 
     assert "no Competitive matches" in result
+
+
+async def test_gambit_report_tool() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": _gambit(
+            214, 105, 6028, 344, 417, 2356, 5395, 500, 2997215,
+            invasions=193, blockers=594,
+        )},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["gambit_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Gambit (lifetime)" in result
+    assert "Matches: 214 (W/L 105-109, 49% win rate)" in result
+    assert "Invasion kills (Guardians): 344" in result
+    assert "Motes deposited: 5395   Motes denied: 500" in result
+    assert "Primeval damage: 2,997,215" in result
+    assert "Mob kills (PvE): 6028" in result
+    assert "Invasions: 193   Blockers sent: 594" in result
+    assert ("0", 63) in service.historical_calls
+
+
+async def test_gambit_report_omits_invasions_when_zero() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": _gambit(214, 105, 6028, 344, 417, 2356, 5395, 500, 2997215)},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["gambit_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Invasion kills (Guardians): 344" in result
+    assert "Invasions:" not in result  # era-zero invasions/blockers line omitted
+
+
+async def test_gambit_report_no_record() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        historical_by_char={"0": {}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["gambit_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Gambit matches" in result
 
 
 async def test_analyze_player_uses_aggregate_when_merged_raid_is_zero() -> None:

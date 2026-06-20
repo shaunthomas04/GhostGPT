@@ -110,6 +110,11 @@ PLAYER SCOUTING:
     "X's competitive K/D?"). Reports LIFETIME competitive matches, win/loss, win rate,
     K/D, KAD, kills, deaths, assists (scoped to ranked only, not all PvP). For general
     PvP use crucible_report instead.
+  - gambit_report — for GAMBIT (the PvEvP mode) ability ("how good is X at Gambit?",
+    "X's invasion kills?", "is X a good invader?"). LIFETIME matches, win/loss,
+    invasion kills (Guardians), motes deposited/denied, Primeval damage, and PvE mob
+    kills. Gambit has NO single K/D — when relaying it, keep mob kills (PvE) and
+    invasion kills (Guardians) distinct; don't merge them into one "kills" figure.
   - activity_report — when the user names ONE specific raid or dungeon ("how good
     is X at Salvation's Edge?", "how many Prophecy clears?", "X's fastest King's
     Fall?"). It auto-detects raid vs dungeon and reports just that activity's clears

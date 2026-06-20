@@ -37,9 +37,11 @@ from ghostgpt.inventory import (
 from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
 from ghostgpt.scouting import (
     COMPETITIVE_MODE,
+    GAMBIT_MODE,
     ORDINALS,
     ClearReport,
     CrucibleReport,
+    GambitReport,
     Participant,
     PlayerExperience,
     ScoutedActivity,
@@ -56,6 +58,7 @@ from ghostgpt.scouting import (
     parse_competitive,
     parse_crucible,
     parse_experience,
+    parse_gambit,
     parse_pgcr,
     participant_from_membership,
     pgcr_duration_seconds,
@@ -371,6 +374,7 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     ctx.trials_reports = {}
     ctx.crucible_reports = {}
     ctx.competitive_reports = {}
+    ctx.gambit_reports = {}
     ctx.player_aggregates = {}
     return roster
 
@@ -702,6 +706,23 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             merged = {}
         report = parse_competitive(merged, participant.bungie_name)
         ctx.competitive_reports[participant.membership_id] = report
+        return report
+
+    async def _gambit_report_for(participant: Participant) -> GambitReport:
+        """Build (and cache) a player's lifetime Gambit report via GetHistoricalStats
+        with characterId=0 — the all-characters merge (incl. deleted characters). The
+        merged account `allPvECompetitive` bucket can't be used: it reports 0."""
+        cached = ctx.gambit_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        try:
+            merged = await ctx.service.get_historical_stats(
+                participant.membership_type, participant.membership_id, "0", GAMBIT_MODE
+            )
+        except BungieAPIError:
+            merged = {}
+        report = parse_gambit(merged, participant.bungie_name)
+        ctx.gambit_reports[participant.membership_id] = report
         return report
 
     async def _experience_for(participant: Participant) -> PlayerExperience:
@@ -1315,6 +1336,43 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ])
 
     @tool
+    async def gambit_report(player: str = "") -> str:
+        """How good a player is at GAMBIT (Destiny's PvEvP mode — bank motes, summon a
+        Primeval, invade the enemy team). Reports LIFETIME matches, win/loss, invasion
+        kills (Guardians killed while invading), motes deposited and denied, Primeval
+        damage, and PvE mob kills. Use this for ANY question about a player's Gambit
+        ability ("how good is X at Gambit?", "how many invasion kills does X have?",
+        "is X a good invader?"). Note: Gambit has NO single K/D — mob (PvE) kills and
+        invasion (Guardian) kills are reported separately. Identify the player by
+        Bungie name, position ("second"), or "last"; a full Bungie name (Guardian#1234)
+        is looked up directly even if they weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _gambit_report_for(p)
+        if report.matches == 0:
+            return (
+                f"{p.bungie_name} has no Gambit matches on record "
+                "(never played Gambit, or their profile is private)."
+            )
+        losses = report.matches - report.wins
+        lines = [
+            f"{p.bungie_name} — Gambit (lifetime)",
+            f"  Matches: {report.matches} (W/L {report.wins}-{losses}, {round(report.win_rate * 100)}% win rate)",
+            f"  Invasion kills (Guardians): {report.invasion_kills}",
+            f"  Motes deposited: {report.motes_deposited}   Motes denied: {report.motes_denied}",
+            f"  Primeval damage: {report.primeval_damage:,}",
+            f"  Mob kills (PvE): {report.mob_kills}",
+        ]
+        # Invasions / blockers aren't tracked for older-era play (they read 0 even for
+        # players who clearly invaded) — only show them when Bungie has the data.
+        if report.invasions or report.blockers_sent:
+            lines.append(f"  Invasions: {report.invasions}   Blockers sent: {report.blockers_sent}")
+        return "\n".join(lines)
+
+    @tool
     async def activity_report(player: str = "", activity: str = "") -> str:
         """How good a player is at ONE specific raid or dungeon — it auto-detects
         which. Use this whenever the user names a single activity: "how good is X at
@@ -1377,6 +1435,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         trials_report,
         crucible_report,
         competitive_report,
+        gambit_report,
         activity_report,
         rank_players,
     ]
