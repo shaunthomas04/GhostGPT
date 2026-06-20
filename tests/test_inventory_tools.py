@@ -40,7 +40,6 @@ class StubManifest:
             CORKSCREW: "Corkscrew Rifling",
             FIREFLY: "Firefly",
         }
-
     def item(self, item_hash: int) -> ItemDef | None:
         return self._items.get(item_hash)
 

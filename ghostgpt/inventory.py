@@ -12,6 +12,14 @@ from typing import Any
 
 from ghostgpt.bungie_service import CLASS_NAMES, PROFILE_COMPONENTS, BungieService
 from ghostgpt.manifest import TIER_NAMES, ManifestService
+from ghostgpt.scouting import (
+    ClearReport,
+    CrucibleReport,
+    GambitReport,
+    PlayerExperience,
+    ScoutedActivity,
+    TrialsReport,
+)
 
 VAULT = "vault"
 POSTMASTER_BUCKET_HASH = 215593132  # the "Lost Items" / Postmaster bucket
@@ -60,6 +68,16 @@ class SessionContext:
     item_index: dict[str, IndexedItem] = field(default_factory=dict)
     postmaster: list[PostmasterItem] = field(default_factory=list)
     active_character_id: str = ""  # the guardian the user is currently playing
+    # Player Scouting state (cached for follow-up questions about the roster).
+    last_scout: ScoutedActivity | None = None
+    player_analyses: dict[str, PlayerExperience] = field(default_factory=dict)
+    raid_reports: dict[str, ClearReport] = field(default_factory=dict)
+    dungeon_reports: dict[str, ClearReport] = field(default_factory=dict)
+    trials_reports: dict[str, TrialsReport] = field(default_factory=dict)
+    crucible_reports: dict[str, CrucibleReport] = field(default_factory=dict)
+    competitive_reports: dict[str, CrucibleReport] = field(default_factory=dict)
+    gambit_reports: dict[str, GambitReport] = field(default_factory=dict)
+    player_aggregates: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def character_by_class(ctx: SessionContext, class_name: str) -> CharacterInfo | None:

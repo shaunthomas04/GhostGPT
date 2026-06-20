@@ -5,13 +5,24 @@ everything goes through BungieService. Every write operation is recorded via
 the injected AuditLogger. The HTTP client is injectable for tests.
 """
 
+import asyncio
 from typing import Any
 
 import httpx
 
 from ghostgpt.audit import AuditLogger, NullAuditLogger
 
+# Transient network failures (read/connect timeouts, dropped connections) are common
+# against Bungie and have empty string forms, so an uncaught one surfaces as a blank
+# error. Reads are retried a few times with linear backoff; writes are never retried
+# (a transfer that timed out may still have executed server-side).
+_TRANSIENT_RETRIES = 3
+_RETRY_BACKOFF_SECONDS = 0.5
+
 BASE_URL = "https://www.bungie.net/Platform"
+# The Post Game Carnage Report is served from a separate host; requesting it from
+# the normal base URL returns an empty body.
+STATS_BASE_URL = "https://stats.bungie.net/Platform"
 
 CLASS_NAMES = {0: "titan", 1: "hunter", 2: "warlock"}
 
@@ -22,6 +33,7 @@ COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
 COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
 COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
 COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
+COMPONENT_METRICS = 1100               # tracked metrics (e.g. Trials flawless count)
 
 PROFILE_COMPONENTS = [
     COMPONENT_PROFILE_INVENTORY,
@@ -76,19 +88,41 @@ class BungieService:
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
-    async def _get(self, path: str, **params: Any) -> Any:
-        r = await self._client.get(path, params=params or None)
-        return self._unwrap(r)
+    async def _request(self, method: str, path: str, *, retry: bool, **kwargs: Any) -> Any:
+        """Send one request, retrying transient transport errors on reads. A transport
+        error that exhausts its retries (or any error on a non-retryable write) is
+        re-raised as a BungieAPIError so callers see a clear, catchable message rather
+        than a raw, empty-stringed httpx timeout."""
+        attempt = 0
+        while True:
+            try:
+                return self._unwrap(await self._client.request(method, path, **kwargs))
+            except httpx.TransportError as exc:
+                if not retry or attempt >= _TRANSIENT_RETRIES:
+                    raise BungieAPIError(
+                        0, f"Network error talking to Bungie ({type(exc).__name__})."
+                    ) from exc
+                attempt += 1
+                await asyncio.sleep(_RETRY_BACKOFF_SECONDS * attempt)
 
-    async def _post(self, path: str, body: dict[str, Any]) -> Any:
-        r = await self._client.post(path, json=body)
-        return self._unwrap(r)
+    async def _get(self, path: str, **params: Any) -> Any:
+        return await self._request("GET", path, retry=True, params=params or None)
+
+    async def _post(self, path: str, body: dict[str, Any], retry: bool = False) -> Any:
+        return await self._request("POST", path, retry=retry, json=body)
 
     @staticmethod
     def _unwrap(r: httpx.Response) -> Any:
         if r.status_code == 429:
             raise BungieAPIError(429, "Rate limited by Bungie API.", throttle_seconds=1.0)
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            # Non-JSON body (e.g. an empty response or an HTML error page) — surface
+            # a clean error instead of a raw JSONDecodeError.
+            raise BungieAPIError(
+                r.status_code, f"Bungie returned a non-JSON response ({r.status_code})."
+            ) from None
         error_code = data.get("ErrorCode", 1)
         throttle = float(data.get("ThrottleSeconds", 0) or 0)
         if error_code != 1:
@@ -111,6 +145,78 @@ class BungieService:
         return await self._get(
             f"/Destiny2/{membership_type}/Profile/{membership_id}/",
             components=",".join(str(c) for c in components),
+        )
+
+    async def get_activity_history(
+        self,
+        membership_type: int,
+        membership_id: str,
+        character_id: str,
+        mode: int = 0,
+        count: int = 10,
+        page: int = 0,
+    ) -> dict[str, Any]:
+        """A character's recent activities, newest first. `mode` is a
+        DestinyActivityModeType (0 = all, 4 = raid, 5 = PvP, 82 = dungeon, ...)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/Activities/",
+            mode=mode,
+            count=count,
+            page=page,
+        )
+
+    async def get_post_game_carnage_report(self, activity_id: str) -> dict[str, Any]:
+        """The full participant roster + per-player stats for one activity instance.
+        Served from stats.bungie.net (absolute URL overrides the client base URL)."""
+        return await self._get(
+            f"{STATS_BASE_URL}/Destiny2/Stats/PostGameCarnageReport/{activity_id}/"
+        )
+
+    async def get_historical_stats_for_account(
+        self, membership_type: int, membership_id: str
+    ) -> dict[str, Any]:
+        """Account-wide historical stats, merged across all of a player's
+        characters (`mergedAllCharacters.results` keyed by mode group)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}/Stats/"
+        )
+
+    async def get_historical_stats(
+        self,
+        membership_type: int,
+        membership_id: str,
+        character_id: str,
+        modes: int,
+    ) -> dict[str, Any]:
+        """One character's historical stats filtered to a single activity mode
+        (DestinyActivityModeType), keyed by the mode's camelCase name — e.g.
+        `modes=69` returns `{"pvpCompetitive": {"allTime": {...}}}`. Used for modes
+        the account-merge endpoint doesn't break out (Competitive, Quickplay)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/",
+            modes=modes,
+        )
+
+    async def search_player_by_bungie_name(self, name: str, code: int) -> list[dict[str, Any]]:
+        """Find Destiny accounts by global Bungie name ("Guardian#1234"). Searches
+        all platforms (membershipType -1); returns matching userInfoCards."""
+        result = await self._post(
+            "/Destiny2/SearchDestinyPlayerByBungieName/-1/",
+            {"displayName": name, "displayNameCode": code},
+            retry=True,  # an idempotent read, safe to retry on transient timeouts
+        )
+        return result if isinstance(result, list) else []
+
+    async def get_aggregate_activity_stats(
+        self, membership_type: int, membership_id: str, character_id: str
+    ) -> dict[str, Any]:
+        """Per-activity completion counts for one character — used to total a
+        player's clears of a specific activity (e.g. King's Fall)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/AggregateActivityStats/"
         )
 
     # ── Write operations (audit-logged) ───────────────────────────────────────

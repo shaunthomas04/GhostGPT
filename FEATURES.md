@@ -62,6 +62,72 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] LLM explanation layer for ranked results
 - [ ] End-to-end: natural language prompt → full equipment automation
 
+## Player Scouting (read-only)
+- [x] Scout roster from most recent activity — `scout_players` (optionally by
+      kind: raid / dungeon / trials / pvp / gambit / nightfall). Reads the PGCR,
+      caches the roster in session state for follow-ups.
+- [x] Fireteam fallback — live fireteam membership isn't exposed by Bungie, so
+      "who's in my fireteam?" explains that and scouts the most recent activity.
+- [x] Player analysis — `analyze_player` (raid/dungeon clears, total activities,
+      PvP K/D, Beginner→Expert rating; optional specific-activity clear count via
+      AggregateActivityStats) and `rank_players` (rank the roster by experience).
+- [x] Trials of Osiris report — `trials_report` (competitive shape: matches, win
+      rate, K/D, flawless runs, skill rating Below average→Excellent). Aggregated
+      from mode-84 match history (Bungie has no Trials lifetime stat block); flawless
+      count from the Metrics component (1100), omitted when a player's metrics are
+      private.
+- [x] Crucible (base PvP) report — `crucible_report` (matches, win rate, K/D, KDA,
+      skill rating Below average→Excellent). Read straight from the account's
+      `allPvP.allTime` block, so it's a true lifetime aggregate with no
+      match-history pagination or cap (unlike Trials). For TRIALS specifically the
+      LLM uses `trials_report`; plain "Crucible"/"PvP" routes here. Competitive is
+      INCLUDED in this all-PvP total.
+- [x] Competitive (ranked) report — `competitive_report`, scoped to the ranked
+      playlist (DestinyActivityModeType 69). LIFETIME matches, win/loss, win rate,
+      K/D, KAD, kills, deaths, assists. Read via GetHistoricalStats with
+      characterId=0 — Bungie's all-characters merge, which INCLUDES deleted
+      characters (summing current characters undercounts badly: ~180 vs ~386 for a
+      veteran). Ratios come straight from Bungie's merged killsDeathsRatio /
+      killsDeathsAssists. No skill rating. The LLM routes "competitive"/"comp"/
+      "ranked" here; general PvP stays on `crucible_report`.
+- [x] Gambit report — `gambit_report` (PvEvP). LIFETIME matches, win/loss, invasion
+      kills (Guardians), motes deposited/denied, Primeval damage, PvE mob kills. Read
+      via GetHistoricalStats characterId=0 (all-characters merge; the merged
+      `allPvECompetitive` bucket reports 0). Deliberately NO single K/D — mob (PvE)
+      and invasion (Guardian) kills are kept separate since Gambit `kills` is mostly
+      PvE adds. `invasions`/`blockers_sent` are era-dependent (0 on older accounts),
+      so those lines are omitted when 0. No skill rating.
+- [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
+      Per activity: CLEARS = final-encounter completions (checkpoint runs included,
+      from AggregateActivityStats) and FASTEST = a verified start-to-finish full
+      clear (resolved by checking each instance's PGCR `activityWasStartedFromBeginning`,
+      shortest-first, bounded). Activities with only checkpoint completions are
+      flagged "no full clear". Raid and dungeon clears feed the experience rating
+      instead of Bungie's unreliable merged mode stats. The two tools share one
+      generic clear-report engine (`build_clear_report` + family groups from the
+      manifest).
+- [x] Specific-activity report — `activity_report` (player + activity name). Uses
+      the manifest raid/dungeon family tables to auto-detect whether the named
+      activity is a raid or dungeon, then reports just that activity's clears +
+      verified fastest full clear. Deterministic fuzzy name matching (difflib;
+      "salvations edge" → "Salvation's Edge") plus a shorthand alias table
+      ("vog" → "Vault of Glass").
+- [x] Roster-first resolution — report tools resolve a player by checking the recent
+      fireteam first (auto-scouting the most recent activity if no roster is cached,
+      and fuzzy-matching the name), then fall back to direct Bungie-name lookup. The
+      CLI also preloads the last fireteam into session memory on startup.
+- [x] Direct player lookup — when a player isn't in the roster but a full Bungie
+      name (Guardian#1234) is given, look them up via SearchDestinyPlayerByBungieName
+      and analyze/raid-report them directly; otherwise report "can't find them".
+
+## Activities / World State (read-only)
+- [ ] Weekly activities — this week's raids/dungeons + reset countdown, and a
+      weekly activity's modifiers explained. Planned via public milestones (API
+      key only, no OAuth). Pulled from the build until finished.
+- [ ] Nightfall detail + selectable skulls + difficulty tiers (needs character
+      component 204 / OAuth — verify against a live account)
+- [ ] Pinnacle weekly checklist (live milestone completion state)
+
 ## Orchestration (cross-cutting, per CLAUDE.md)
 - [ ] LangGraph graph with named nodes (intent_analysis, inventory_retrieval,
       character_retrieval, build_request_generation, build_optimization,

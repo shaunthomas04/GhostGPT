@@ -22,7 +22,7 @@ from ghostgpt.bungie_service import BungieService
 from ghostgpt.config import settings
 from ghostgpt.inventory import SessionContext
 from ghostgpt.manifest import ManifestService
-from ghostgpt.tools import create_tools
+from ghostgpt.tools import create_tools, preload_fireteam
 
 
 async def _resolve_tokens(force_reauth: bool) -> dict[str, Any]:
@@ -81,7 +81,13 @@ async def run() -> None:
         agent = create_agent(tools, checkpointer=MemorySaver())
         config: dict[str, Any] = {"configurable": {"thread_id": "cli-session"}}
 
+        # Preload the most recent fireteam so teammates can be named immediately.
+        roster = await preload_fireteam(ctx)
+
         print(f"\nGhost online. Guardian {tokens.get('display_name', '')} connected.")
+        if roster is not None and roster.participants:
+            mates = ", ".join(p.bungie_name for p in roster.participants)
+            print(f"Last fireteam ({roster.activity_name}): {mates}")
         print('Try: "where is my Fatebringer?", "remove my Fatebringer", "remove all my Titan\'s armor".')
         print("Type 'exit' to quit.\n")
 
@@ -99,7 +105,9 @@ async def run() -> None:
             try:
                 await _chat_turn(agent, config, user_input)
             except Exception as e:  # keep the session alive on transient errors
-                print(f"\nGhost: Something went wrong: {e}\n")
+                # Some exceptions (e.g. httpx timeouts) have an empty str(); fall back
+                # to the type name so the message is never blank.
+                print(f"\nGhost: Something went wrong: {e or type(e).__name__}\n")
 
 
 def main() -> None:
