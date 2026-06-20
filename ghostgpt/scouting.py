@@ -109,6 +109,19 @@ class ClearReport:
 
 
 @dataclass(slots=True)
+class NightfallReport:
+    """A player's Grandmaster endgame record: total GM clears (legacy GM Nightfalls +
+    current GM Conquests, combined), a per-activity breakdown, and their best legacy
+    per-strike Nightfall scores (a system Edge of Fate retired, so those are frozen
+    historical highs)."""
+
+    bungie_name: str
+    gm_clears: int
+    gm_entries: list["ClearStat"] = field(default_factory=list)
+    best_scores: list[tuple[str, int]] = field(default_factory=list)  # (strike, high score)
+
+
+@dataclass(slots=True)
 class ClearedInstance:
     """One completed activity instance from a player's history — enough to look up
     its PGCR and decide whether it was a full clear."""
@@ -571,6 +584,56 @@ def read_opponents_defeated(profile: dict) -> int | None:
     return _metric_value(node) if node is not None else None
 
 
+# Lifetime per-Nightfall high-score metrics (Metrics component). The Edge of Fate
+# retired Nightfall scoring (replaced by the Portal's A/B rank), so this set is FROZEN
+# — no new strikes will be added — which is why hardcoding the hashes is correct here
+# rather than reloading a manifest table on every startup forever. A few strikes have
+# two metric hashes; read_nightfall_scores keeps the higher value per strike.
+NIGHTFALL_SCORE_METRICS: dict[int, str] = {
+    3543375894: "A Garden World",
+    1065851514: "Birthplace of the Vile",
+    356508148: "Broodhold",
+    1118387860: "Exodus Crash",
+    3207420772: "Exodus Crash",
+    2894593528: "Fallen S.A.B.E.R.",
+    3146366866: "Insight Terminus",
+    3139878529: "Lake of Shadows",
+    3209483141: "Proving Grounds",
+    2894079898: "Savathûn's Song",
+    40546883: "Strange Terrain",
+    3036740778: "The Arms Dealer",
+    2920064672: "The Corrupted",
+    103014972: "The Devils' Lair",
+    136014172: "The Disgraced",
+    326550718: "The Festering Core",
+    2883115929: "The Glassway",
+    449969041: "The Hollowed Lair",
+    3466351705: "The Inverted Spire",
+    3181525833: "The Lightblade",
+    2457392818: "The Pyramidion",
+    1666283222: "The Scarlet Keep",
+    2778406657: "Tree of Probabilities",
+    4140273235: "Warden of Nothing",
+}
+
+
+def read_nightfall_scores(profile: dict, limit: int = 5) -> list[tuple[str, int]]:
+    """A player's best legacy Nightfall scores from the Metrics component — one high
+    score per strike, highest first, top `limit`. Strikes with two metric hashes are
+    deduped to the higher value. Empty when metrics are private or unscored (so a
+    purely post–Edge of Fate player simply shows none)."""
+    metrics = _metrics(profile)
+    best: dict[str, int] = {}
+    for metric_hash, strike in NIGHTFALL_SCORE_METRICS.items():
+        node = metrics.get(str(metric_hash))
+        if node is None:
+            continue
+        value = _metric_value(node)
+        if value > 0:
+            best[strike] = max(best.get(strike, 0), value)
+    return sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+
+
 def build_trials_report(history_pages: list[dict], name: str) -> TrialsReport:
     """Aggregate a player's Trials of Osiris record from their mode-84 activity
     history (the source community stat sites use — Bungie's GetHistoricalStats has no
@@ -629,6 +692,21 @@ def build_clear_report(
         entries.append(ClearStat(name=family_name, clears=clears))
     entries.sort(key=lambda e: e.clears, reverse=True)
     return ClearReport(bungie_name=name, total_clears=total, entries=entries)
+
+
+def build_nightfall_report(
+    aggregates: list[dict], gm_groups: dict[str, set[int]], profile: dict, name: str
+) -> NightfallReport:
+    """A player's Grandmaster endgame report: GM clears (legacy GM Nightfalls + current
+    GM Conquests) totalled from AggregateActivityStats via the manifest GM groups, plus
+    their best legacy per-strike Nightfall scores from the Metrics component."""
+    clears = build_clear_report(aggregates, gm_groups, name)
+    return NightfallReport(
+        bungie_name=name,
+        gm_clears=clears.total_clears,
+        gm_entries=clears.entries,
+        best_scores=read_nightfall_scores(profile),
+    )
 
 
 def collect_cleared_instances(

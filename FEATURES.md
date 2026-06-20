@@ -100,6 +100,16 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       activity history instead (`aggregate_pvp_history`). That recovers most of the
       record but is bounded by how far Bungie's history reaches (can undercount very
       old play vs PGCR-banking trackers). The LLM routes "Iron Banner"/"IB" here.
+- [x] Nightfall / Grandmaster report — `nightfall_report`. Lifetime GRANDMASTER clears
+      (legacy GM Nightfalls + the GM Conquests that replaced them in The Edge of Fate —
+      both carry "Grandmaster" in the manifest name, so a name-based filter
+      `grandmaster_groups()` spans both eras and stays current as content rotates),
+      totalled from AggregateActivityStats via the raid/dungeon clear engine
+      (`build_clear_report`), plus best legacy per-strike Nightfall scores from the
+      Metrics component (`NIGHTFALL_SCORE_METRICS` — a FROZEN set, since EoF retired
+      Nightfall scoring for the Portal's A/B rank; labeled historical, omitted when a
+      player has none). The unreliable mode-16 aggregate (reports ~11 cleared vs 55 GM
+      clears) is deliberately NOT used. No skill rating.
 - [x] Gambit report — `gambit_report` (PvEvP). LIFETIME matches, win/loss, invasion
       kills (Guardians), motes deposited/denied, Primeval damage, PvE mob kills. Read
       via GetHistoricalStats characterId=0 (all-characters merge; the merged

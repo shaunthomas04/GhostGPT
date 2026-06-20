@@ -43,6 +43,7 @@ from ghostgpt.scouting import (
     ClearReport,
     CrucibleReport,
     GambitReport,
+    NightfallReport,
     Participant,
     PlayerExperience,
     ScoutedActivity,
@@ -50,6 +51,7 @@ from ghostgpt.scouting import (
     aggregate_pvp_history,
     best_membership,
     build_clear_report,
+    build_nightfall_report,
     build_trials_report,
     collect_cleared_instances,
     read_flawless,
@@ -379,6 +381,7 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     ctx.competitive_reports = {}
     ctx.iron_banner_reports = {}
     ctx.gambit_reports = {}
+    ctx.nightfall_reports = {}
     ctx.player_aggregates = {}
     return roster
 
@@ -759,6 +762,26 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             merged = {}
         report = parse_gambit(merged, participant.bungie_name)
         ctx.gambit_reports[participant.membership_id] = report
+        return report
+
+    async def _nightfall_report_for(participant: Participant) -> NightfallReport:
+        """Build (and cache) a player's Grandmaster endgame report: GM clears (legacy
+        GM Nightfalls + current GM Conquests) from AggregateActivityStats via the
+        manifest GM groups, plus best legacy per-strike Nightfall scores from Metrics."""
+        cached = ctx.nightfall_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        aggregates = await _aggregates_for(participant)
+        try:
+            profile = await ctx.service.get_profile(
+                participant.membership_type, participant.membership_id, [COMPONENT_METRICS]
+            )
+        except BungieAPIError:
+            profile = {}
+        report = build_nightfall_report(
+            aggregates, ctx.manifest.grandmaster_groups(), profile, participant.bungie_name
+        )
+        ctx.nightfall_reports[participant.membership_id] = report
         return report
 
     async def _experience_for(participant: Participant) -> PlayerExperience:
@@ -1438,6 +1461,39 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return "\n".join(lines)
 
     @tool
+    async def nightfall_report(player: str = "") -> str:
+        """How good a player is at GRANDMASTER endgame content — Nightfalls and the GM
+        Conquests that replaced them in The Edge of Fate. Reports lifetime Grandmaster
+        clears (both eras combined), the top GM activities, and best legacy per-strike
+        Nightfall scores. Use this for ANY question about a player's Nightfall /
+        Grandmaster / GM ability ("how good is X at Nightfalls?", "how many GMs has X
+        done?", "X's best Nightfall score?"). Identify the player by Bungie name,
+        position ("second"), or "last"; a full Bungie name (Guardian#1234) is looked up
+        directly even if they weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _nightfall_report_for(p)
+        if report.gm_clears == 0 and not report.best_scores:
+            return (
+                f"{p.bungie_name} has no Grandmaster clears or Nightfall scores on record "
+                "(never played them, or their profile is private)."
+            )
+        lines = [
+            f"{p.bungie_name} — Grandmaster Nightfalls & Conquests (lifetime)",
+            f"  Grandmaster clears: {report.gm_clears}",
+        ]
+        if report.gm_entries:
+            top = ", ".join(f"{e.name} ({e.clears})" for e in report.gm_entries[:3])
+            lines.append(f"  Top: {top}")
+        if report.best_scores:
+            scores = " · ".join(f"{strike} {score:,}" for strike, score in report.best_scores[:3])
+            lines.append(f"  Best Nightfall scores (legacy, pre–Edge of Fate): {scores}")
+        return "\n".join(lines)
+
+    @tool
     async def activity_report(player: str = "", activity: str = "") -> str:
         """How good a player is at ONE specific raid or dungeon — it auto-detects
         which. Use this whenever the user names a single activity: "how good is X at
@@ -1502,6 +1558,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         competitive_report,
         iron_banner_report,
         gambit_report,
+        nightfall_report,
         activity_report,
         rank_players,
     ]

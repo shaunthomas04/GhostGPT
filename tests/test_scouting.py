@@ -9,7 +9,11 @@ Two layers, both network-free:
 from typing import Any
 
 from ghostgpt.inventory import CharacterInfo, SessionContext
-from ghostgpt.manifest import _clean_activity_family_name
+from ghostgpt.manifest import (
+    _clean_activity_family_name,
+    _clean_gm_name,
+    _is_grandmaster_nightfall,
+)
 from ghostgpt.scouting import (
     RATING_BEGINNER,
     RATING_EXPERIENCED,
@@ -23,11 +27,13 @@ from ghostgpt.scouting import (
     is_fireteam_request,
     parse_bungie_name,
     aggregate_pvp_history,
+    build_nightfall_report,
     parse_competitive,
     parse_crucible,
     parse_experience,
     parse_gambit,
     parse_iron_banner,
+    read_nightfall_scores,
     parse_pgcr,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
@@ -76,6 +82,9 @@ class StubScoutManifest:
 
     def dungeon_groups(self) -> dict[str, set[int]]:
         return self._dungeons
+
+    def grandmaster_groups(self) -> dict[str, set[int]]:
+        return {"The Corrupted": {5001}, "Defiant EDZ": {5002}}
 
 
 def _leaf(value: Any) -> dict[str, Any]:
@@ -451,6 +460,41 @@ def test_parse_gambit_sums_blockers_and_no_record() -> None:
     assert parse_gambit({}, "Z#0001").matches == 0
 
 
+def _nf_metrics(**by_hash: int) -> dict[str, Any]:
+    data = {h: {"objectiveProgress": {"progress": v}} for h, v in by_hash.items()}
+    return {"metrics": {"data": {"metrics": data}}}
+
+
+def test_read_nightfall_scores_dedupes_and_sorts() -> None:
+    # The Corrupted (2920064672) and Lake of Shadows (3139878529); Exodus Crash has two
+    # hashes (1118387860 / 3207420772) → keep the higher.
+    profile = _nf_metrics(**{
+        "2920064672": 340000, "3139878529": 251990,
+        "1118387860": 90000, "3207420772": 120000,
+    })
+    scores = read_nightfall_scores(profile)
+    assert scores[0] == ("The Corrupted", 340000)
+    assert scores[1] == ("Lake of Shadows", 251990)
+    assert ("Exodus Crash", 120000) in scores  # deduped to the higher of the two hashes
+    assert all(v > 0 for _, v in scores)
+    # Private/empty metrics → no scores.
+    assert read_nightfall_scores({}) == []
+
+
+def test_build_nightfall_report_combines_clears_and_scores() -> None:
+    aggregates = [{"activities": [
+        {"activityHash": 5001, "values": {"activityCompletions": _leaf(6)}},  # The Corrupted
+        {"activityHash": 5002, "values": {"activityCompletions": _leaf(3)}},  # Defiant EDZ (Conquest)
+    ]}]
+    gm_groups = {"The Corrupted": {5001}, "Defiant EDZ": {5002}}
+    profile = _nf_metrics(**{"2920064672": 340000})
+    report = build_nightfall_report(aggregates, gm_groups, profile, "X#0001")
+
+    assert report.gm_clears == 9  # 6 legacy GM Nightfall + 3 GM Conquest, combined
+    assert report.gm_entries[0].name == "The Corrupted" and report.gm_entries[0].clears == 6
+    assert report.best_scores == [("The Corrupted", 340000)]
+
+
 def test_read_opponents_defeated() -> None:
     def profile(value: int) -> dict:
         return {"metrics": {"data": {"metrics": {"811894228": {"objectiveProgress": {"progress": value}}}}}}
@@ -528,6 +572,24 @@ def test_clean_activity_family_name_strips_difficulty_labels() -> None:
     # Names without a difficulty suffix are left intact (commas, apostrophes).
     assert _clean_activity_family_name("Salvation's Edge") == "Salvation's Edge"
     assert _clean_activity_family_name("Leviathan, Eater of Worlds") == "Leviathan, Eater of Worlds"
+
+
+def test_grandmaster_detection_spans_both_eras() -> None:
+    # Legacy GM Nightfalls and the current GM Conquests both count; unrelated GMs don't.
+    assert _is_grandmaster_nightfall("Nightfall Grandmaster: The Devils' Lair")
+    assert _is_grandmaster_nightfall("Grandmaster Conquest: Defiant EDZ: Customize")
+    assert _is_grandmaster_nightfall("Nightfall: Grandmaster")
+    assert not _is_grandmaster_nightfall("Excision: Grandmaster")  # not a strike/conquest
+    assert not _is_grandmaster_nightfall("Vanguard Ops")
+
+
+def test_clean_gm_name_groups_same_strike_across_eras() -> None:
+    # Same strike in either era collapses to one family name.
+    assert _clean_gm_name("Nightfall Grandmaster: The Corrupted") == "The Corrupted"
+    assert _clean_gm_name("Grandmaster Conquest: The Corrupted: Customize") == "The Corrupted"
+    assert _clean_gm_name("Grandmaster Conquest: Defiant EDZ: Customize") == "Defiant EDZ"
+    # The bare rotating legacy GM gets a readable label.
+    assert _clean_gm_name("Nightfall: Grandmaster") == "Grandmaster Nightfall"
 
 
 def test_collect_cleared_instances_keeps_completed_only() -> None:
@@ -1006,6 +1068,51 @@ async def test_gambit_report_no_record() -> None:
     result = await tools["gambit_report"].ainvoke({"player": "Slizzy#1876"})
 
     assert "no Gambit matches" in result
+
+
+async def test_nightfall_report_tool_combines_gm_clears_and_scores() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        # Profile carries BOTH the character list (for aggregates) and the score metric.
+        profile_by_member={"px": {
+            "characters": {"data": {"char-a": {}}},
+            "metrics": {"data": {"metrics": {"2920064672": {"objectiveProgress": {"progress": 340000}}}}},
+        }},
+        aggregates={("px", "char-a"): {"activities": [
+            {"activityHash": 5001, "values": {"activityCompletions": _leaf(6)}},  # The Corrupted (GM NF)
+            {"activityHash": 5002, "values": {"activityCompletions": _leaf(3)}},  # Defiant EDZ (GM Conquest)
+        ]}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["nightfall_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Grandmaster Nightfalls & Conquests (lifetime)" in result
+    assert "Grandmaster clears: 9" in result  # 6 legacy + 3 Conquest, combined
+    assert "The Corrupted (6)" in result and "Defiant EDZ (3)" in result
+    assert "Best Nightfall scores (legacy" in result
+    assert "The Corrupted 340,000" in result
+
+
+async def test_nightfall_report_no_record() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-a": {}}}}},
+        aggregates={("px", "char-a"): {"activities": []}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["nightfall_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Grandmaster clears or Nightfall scores" in result
 
 
 async def test_analyze_player_uses_aggregate_when_merged_raid_is_zero() -> None:

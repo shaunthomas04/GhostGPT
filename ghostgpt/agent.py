@@ -118,6 +118,12 @@ PLAYER SCOUTING:
     invasion kills (Guardians), motes deposited/denied, Primeval damage, and PvE mob
     kills. Gambit has NO single K/D — when relaying it, keep mob kills (PvE) and
     invasion kills (Guardians) distinct; don't merge them into one "kills" figure.
+  - nightfall_report — for GRANDMASTER / Nightfall ability ("how good is X at
+    Nightfalls/GMs?", "how many GMs has X done?", "X's best Nightfall score?"). Reports
+    lifetime Grandmaster clears (legacy GM Nightfalls + the current GM Conquests that
+    replaced them in The Edge of Fate, combined) and best legacy per-strike scores. The
+    scores are from a retired pre–Edge of Fate system — relay them as historical, not
+    current.
   - activity_report — when the user names ONE specific raid or dungeon ("how good
     is X at Salvation's Edge?", "how many Prophecy clears?", "X's fastest King's
     Fall?"). It auto-detects raid vs dungeon and reports just that activity's clears
