@@ -5,11 +5,19 @@ everything goes through BungieService. Every write operation is recorded via
 the injected AuditLogger. The HTTP client is injectable for tests.
 """
 
+import asyncio
 from typing import Any
 
 import httpx
 
 from ghostgpt.audit import AuditLogger, NullAuditLogger
+
+# Transient network failures (read/connect timeouts, dropped connections) are common
+# against Bungie and have empty string forms, so an uncaught one surfaces as a blank
+# error. Reads are retried a few times with linear backoff; writes are never retried
+# (a transfer that timed out may still have executed server-side).
+_TRANSIENT_RETRIES = 3
+_RETRY_BACKOFF_SECONDS = 0.5
 
 BASE_URL = "https://www.bungie.net/Platform"
 # The Post Game Carnage Report is served from a separate host; requesting it from
@@ -80,13 +88,28 @@ class BungieService:
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
-    async def _get(self, path: str, **params: Any) -> Any:
-        r = await self._client.get(path, params=params or None)
-        return self._unwrap(r)
+    async def _request(self, method: str, path: str, *, retry: bool, **kwargs: Any) -> Any:
+        """Send one request, retrying transient transport errors on reads. A transport
+        error that exhausts its retries (or any error on a non-retryable write) is
+        re-raised as a BungieAPIError so callers see a clear, catchable message rather
+        than a raw, empty-stringed httpx timeout."""
+        attempt = 0
+        while True:
+            try:
+                return self._unwrap(await self._client.request(method, path, **kwargs))
+            except httpx.TransportError as exc:
+                if not retry or attempt >= _TRANSIENT_RETRIES:
+                    raise BungieAPIError(
+                        0, f"Network error talking to Bungie ({type(exc).__name__})."
+                    ) from exc
+                attempt += 1
+                await asyncio.sleep(_RETRY_BACKOFF_SECONDS * attempt)
 
-    async def _post(self, path: str, body: dict[str, Any]) -> Any:
-        r = await self._client.post(path, json=body)
-        return self._unwrap(r)
+    async def _get(self, path: str, **params: Any) -> Any:
+        return await self._request("GET", path, retry=True, params=params or None)
+
+    async def _post(self, path: str, body: dict[str, Any], retry: bool = False) -> Any:
+        return await self._request("POST", path, retry=retry, json=body)
 
     @staticmethod
     def _unwrap(r: httpx.Response) -> Any:
@@ -182,6 +205,7 @@ class BungieService:
         result = await self._post(
             "/Destiny2/SearchDestinyPlayerByBungieName/-1/",
             {"displayName": name, "displayNameCode": code},
+            retry=True,  # an idempotent read, safe to retry on transient timeouts
         )
         return result if isinstance(result, list) else []
 

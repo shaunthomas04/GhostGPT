@@ -105,7 +105,9 @@ async def run() -> None:
             try:
                 await _chat_turn(agent, config, user_input)
             except Exception as e:  # keep the session alive on transient errors
-                print(f"\nGhost: Something went wrong: {e}\n")
+                # Some exceptions (e.g. httpx timeouts) have an empty str(); fall back
+                # to the type name so the message is never blank.
+                print(f"\nGhost: Something went wrong: {e or type(e).__name__}\n")
 
 
 def main() -> None:

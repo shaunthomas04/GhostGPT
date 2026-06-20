@@ -107,8 +107,9 @@ PLAYER SCOUTING:
       and the K/D are computed from each other.
   - competitive_report — for the ranked COMPETITIVE playlist specifically. Use ONLY
     when the user says "competitive", "comp", or "ranked" ("how good is X at comp?",
-    "X's competitive K/D?"). Same shape as crucible_report but scoped to ranked. For
-    general PvP use crucible_report instead.
+    "X's competitive K/D?"). Reports LIFETIME competitive matches, win/loss, win rate,
+    K/D, KAD, kills, deaths, assists (scoped to ranked only, not all PvP). For general
+    PvP use crucible_report instead.
   - activity_report — when the user names ONE specific raid or dungeon ("how good
     is X at Salvation's Edge?", "how many Prophecy clears?", "X's fastest King's
     Fall?"). It auto-detects raid vs dungeon and reports just that activity's clears

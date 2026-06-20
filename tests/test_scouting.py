@@ -28,7 +28,6 @@ from ghostgpt.scouting import (
     parse_pgcr,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
-    rate_crucible,
     rate_experience,
     rate_trials,
     read_flawless,
@@ -331,7 +330,6 @@ def test_parse_crucible_reads_all_pvp_lifetime_block() -> None:
     assert report.win_rate == 0.55
     assert report.kills == 6000 and report.deaths == 4000 and report.assists == 1500
     assert report.kd == 1.5 and report.kda == 1.69
-    assert report.rating == "Excellent"  # K/D 1.5, win rate 0.55
 
 
 def test_parse_crucible_no_pvp_record() -> None:
@@ -339,35 +337,36 @@ def test_parse_crucible_no_pvp_record() -> None:
     assert report.matches == 0 and report.win_rate == 0.0
 
 
-def _competitive(entered: int, won: int, kills: int, deaths: int, assists: int) -> dict[str, Any]:
-    """One character's GetHistoricalStats(modes=69) response."""
+def _competitive(
+    entered: int, won: int, kills: int, deaths: int, assists: int,
+    kd: float = 0.0, kda: float = 0.0,
+) -> dict[str, Any]:
+    """A GetHistoricalStats(modes=69, characterId=0) response — Bungie's merged
+    all-characters competitive block, ratios included."""
     return {"pvpCompetitive": {"allTime": {
         "activitiesEntered": _leaf(entered),
         "activitiesWon": _leaf(won),
         "kills": _leaf(kills),
         "deaths": _leaf(deaths),
         "assists": _leaf(assists),
+        "killsDeathsRatio": _leaf(kd),
+        "killsDeathsAssists": _leaf(kda),
     }}}
 
 
-def test_parse_competitive_sums_across_characters_and_recomputes_ratios() -> None:
-    # Two characters; totals: 150 matches, 80 wins, 1200 kills, 1000 deaths, 600 assists.
-    per_character = [
-        _competitive(100, 55, 800, 600, 400),
-        _competitive(50, 25, 400, 400, 200),
-    ]
-    report = parse_competitive(per_character, "X#0001")
+def test_parse_competitive_reads_merged_block() -> None:
+    # characterId=0 merge: 386 matches, ratios straight from Bungie's fields.
+    merged = _competitive(386, 196, 3615, 3338, 1150, kd=1.08, kda=1.26)
+    report = parse_competitive(merged, "X#0001")
 
-    assert report.matches == 150 and report.wins == 80
-    assert report.kills == 1200 and report.deaths == 1000 and report.assists == 600
-    assert report.win_rate == round(80 / 150, 3)
-    assert report.kd == 1.2                       # 1200 / 1000
-    assert report.kda == round((1200 + 600 / 2) / 1000, 2)  # 1.5, recomputed not averaged
+    assert report.matches == 386 and report.wins == 196
+    assert report.kills == 3615 and report.deaths == 3338 and report.assists == 1150
+    assert report.win_rate == round(196 / 386, 3)
+    assert report.kd == 1.08 and report.kda == 1.26
 
 
 def test_parse_competitive_no_record() -> None:
-    assert parse_competitive([], "X#0001").matches == 0
-    assert parse_competitive([{}], "X#0001").matches == 0
+    assert parse_competitive({}, "X#0001").matches == 0
 
 
 def test_read_opponents_defeated() -> None:
@@ -380,15 +379,6 @@ def test_read_opponents_defeated() -> None:
     assert read_opponents_defeated({}) is None
     assert read_opponents_defeated({"metrics": {"data": {"metrics": {}}}}) is None
     assert read_opponents_defeated({"metrics": {"data": {"metrics": {"999": {}}}}}) is None
-
-
-def test_rate_crucible_tiers() -> None:
-    assert rate_crucible(1.5, 0.55, 200) == "Excellent"
-    assert rate_crucible(1.5, 0.45, 200) == "Above average"  # high K/D, losing record
-    assert rate_crucible(1.2, 0.45, 200) == "Above average"
-    assert rate_crucible(0.95, 0.45, 200) == "Average"
-    assert rate_crucible(0.7, 0.45, 200) == "Below average"
-    assert rate_crucible(2.0, 0.7, 15) == "Not enough Crucible games to rate"
 
 
 def test_rate_trials_tiers() -> None:
@@ -772,30 +762,27 @@ async def test_crucible_report_no_pvp() -> None:
     assert "no Crucible matches" in result
 
 
-async def test_competitive_report_tool_sums_characters() -> None:
+async def test_competitive_report_tool_uses_merged_all_characters() -> None:
     service = StubScoutService(
         search_results={"Slizzy#1876": [{
             "membershipId": "px", "membershipType": 3,
             "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
         }]},
-        profile_by_member={"px": {"characters": {"data": {"char-a": {}, "char-b": {}}}}},
-        historical_by_char={
-            "char-a": _competitive(100, 55, 800, 600, 400),
-            "char-b": _competitive(50, 25, 400, 400, 200),
-        },
+        # characterId=0 → Bungie's all-characters merge (incl. deleted characters).
+        historical_by_char={"0": _competitive(386, 196, 3615, 3338, 1150, kd=1.08, kda=1.26)},
     )
     tools = _tools(service)
 
     await tools["scout_players"].ainvoke({"activity_type": "raid"})
     result = await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
 
-    assert "Competitive (ranked)" in result
-    assert "Matches: 150 (won 80, 53% win rate)" in result
-    assert "K/D: 1.2 (1200 kills / 1000 deaths)" in result
-    assert "KDA: 1.5" in result
-    # Fetched each character with the competitive mode (69).
-    assert ("char-a", 69) in service.historical_calls
-    assert ("char-b", 69) in service.historical_calls
+    assert "Competitive (ranked, lifetime)" in result
+    assert "Matches: 386 (W/L 196-190, 51% win rate)" in result
+    assert "K/D: 1.08   KAD: 1.26" in result
+    assert "Kills: 3615   Deaths: 3338   Assists: 1150" in result
+    assert "Rating" not in result  # competitive no longer gives a skill rating
+    # Fetched the merged aggregate (characterId 0) with the competitive mode (69).
+    assert ("0", 69) in service.historical_calls
 
     # Second lookup reuses the cache (no re-fetch).
     before = len(service.historical_calls)
@@ -809,8 +796,7 @@ async def test_competitive_report_no_record() -> None:
             "membershipId": "px", "membershipType": 3,
             "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
         }]},
-        profile_by_member={"px": {"characters": {"data": {"char-a": {}}}}},
-        historical_by_char={"char-a": {}},  # no competitive block
+        historical_by_char={"0": {}},  # no competitive block
     )
     tools = _tools(service)
 

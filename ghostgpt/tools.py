@@ -688,30 +688,19 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     async def _competitive_report_for(participant: Participant) -> CrucibleReport:
         """Build (and cache) a player's ranked-Competitive report. Bungie has no
-        account-merged competitive bucket, so this fetches each character's
-        GetHistoricalStats(modes=69) block and parse_competitive sums them."""
+        account-merged competitive bucket, so this uses GetHistoricalStats with
+        characterId=0 — the all-characters merge, which includes deleted characters
+        for a true lifetime total (summing current characters would undercount)."""
         cached = ctx.competitive_reports.get(participant.membership_id)
         if cached is not None:
             return cached
         try:
-            profile = await ctx.service.get_profile(
-                participant.membership_type, participant.membership_id, [COMPONENT_CHARACTERS]
+            merged = await ctx.service.get_historical_stats(
+                participant.membership_type, participant.membership_id, "0", COMPETITIVE_MODE
             )
         except BungieAPIError:
-            profile = {}
-        char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
-        per_character: list[dict[str, Any]] = []
-        for char_id in char_ids:
-            try:
-                per_character.append(
-                    await ctx.service.get_historical_stats(
-                        participant.membership_type, participant.membership_id,
-                        char_id, COMPETITIVE_MODE,
-                    )
-                )
-            except BungieAPIError:
-                continue
-        report = parse_competitive(per_character, participant.bungie_name)
+            merged = {}
+        report = parse_competitive(merged, participant.bungie_name)
         ctx.competitive_reports[participant.membership_id] = report
         return report
 
@@ -1299,12 +1288,13 @@ def create_tools(ctx: SessionContext) -> list[Any]:
     async def competitive_report(player: str = "") -> str:
         """How good a player is at the ranked COMPETITIVE playlist specifically (the
         sweaty 3v3 ranked mode — Survival/Showdown etc.), as opposed to base Crucible
-        or Trials. Reports their all-time competitive matches, win rate, K/D, KDA, and
-        a skill rating. Use this only when the user names "competitive"/"comp"/"ranked"
-        ("how good is X at comp?", "X's competitive K/D?"). For general Crucible/PvP use
-        crucible_report; for Trials use trials_report. Identify the player by Bungie
-        name, position ("second"), or "last"; a full Bungie name (Guardian#1234) is
-        looked up directly even if they weren't in the scouted activity."""
+        or Trials. Reports their LIFETIME competitive matches, win/loss, win rate, K/D,
+        KAD, kills, deaths, and assists. Use this only when the user names
+        "competitive"/"comp"/"ranked" ("how good is X at comp?", "X's competitive
+        K/D?"). For general Crucible/PvP use crucible_report; for Trials use
+        trials_report. Identify the player by Bungie name, position ("second"), or
+        "last"; a full Bungie name (Guardian#1234) is looked up directly even if they
+        weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
             return _unresolved_player_message(ctx, player)
@@ -1316,13 +1306,12 @@ def create_tools(ctx: SessionContext) -> list[Any]:
                 f"{p.bungie_name} has no Competitive matches on record "
                 "(never played ranked, or their profile is private)."
             )
+        losses = report.matches - report.wins
         return "\n".join([
-            f"{p.bungie_name} — Competitive (ranked)",
-            f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
-            f"  K/D: {report.kd} ({report.kills} kills / {report.deaths} deaths)",
-            f"  KDA: {report.kda}",
-            f"  Assists: {report.assists}",
-            f"  Rating: {report.rating}",
+            f"{p.bungie_name} — Competitive (ranked, lifetime)",
+            f"  Matches: {report.matches} (W/L {report.wins}-{losses}, {round(report.win_rate * 100)}% win rate)",
+            f"  K/D: {report.kd}   KAD: {report.kda}",
+            f"  Kills: {report.kills}   Deaths: {report.deaths}   Assists: {report.assists}",
         ])
 
     @tool

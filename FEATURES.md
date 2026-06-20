@@ -83,11 +83,13 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       LLM uses `trials_report`; plain "Crucible"/"PvP" routes here. Competitive is
       INCLUDED in this all-PvP total.
 - [x] Competitive (ranked) report — `competitive_report`, scoped to the ranked
-      playlist (DestinyActivityModeType 69). Bungie has no account-merged
-      competitive bucket, so it sums each character's GetHistoricalStats(modes=69)
-      `pvpCompetitive.allTime` block and recomputes the ratios from the totals.
-      Same CrucibleReport shape/rating. The LLM routes "competitive"/"comp"/"ranked"
-      here; general PvP stays on `crucible_report`.
+      playlist (DestinyActivityModeType 69). LIFETIME matches, win/loss, win rate,
+      K/D, KAD, kills, deaths, assists. Read via GetHistoricalStats with
+      characterId=0 — Bungie's all-characters merge, which INCLUDES deleted
+      characters (summing current characters undercounts badly: ~180 vs ~386 for a
+      veteran). Ratios come straight from Bungie's merged killsDeathsRatio /
+      killsDeathsAssists. No skill rating. The LLM routes "competitive"/"comp"/
+      "ranked" here; general PvP stays on `crucible_report`.
 - [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
       Per activity: CLEARS = final-encounter completions (checkpoint runs included,
       from AggregateActivityStats) and FASTEST = a verified start-to-finish full
