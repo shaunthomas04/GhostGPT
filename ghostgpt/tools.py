@@ -36,8 +36,10 @@ from ghostgpt.inventory import (
 )
 from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
 from ghostgpt.scouting import (
+    COMPETITIVE_MODE,
     ORDINALS,
     ClearReport,
+    CrucibleReport,
     Participant,
     PlayerExperience,
     ScoutedActivity,
@@ -47,9 +49,12 @@ from ghostgpt.scouting import (
     build_trials_report,
     collect_cleared_instances,
     read_flawless,
+    read_opponents_defeated,
     count_activity_completions,
     is_fireteam_request,
     parse_bungie_name,
+    parse_competitive,
+    parse_crucible,
     parse_experience,
     parse_pgcr,
     participant_from_membership,
@@ -364,6 +369,8 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     ctx.raid_reports = {}
     ctx.dungeon_reports = {}
     ctx.trials_reports = {}
+    ctx.crucible_reports = {}
+    ctx.competitive_reports = {}
     ctx.player_aggregates = {}
     return roster
 
@@ -654,6 +661,58 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         report = build_trials_report(pages, participant.bungie_name)
         report.flawless = read_flawless(profile)
         ctx.trials_reports[participant.membership_id] = report
+        return report
+
+    async def _crucible_report_for(participant: Participant) -> CrucibleReport:
+        """Build (and cache) a player's base-Crucible (all PvP) report from their
+        lifetime account stats. Unlike Trials this needs no match-history pagination —
+        Bungie's `allPvP.allTime` block is already an all-time, all-character merge."""
+        cached = ctx.crucible_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        stats = await ctx.service.get_historical_stats_for_account(
+            participant.membership_type, participant.membership_id
+        )
+        report = parse_crucible(stats, participant.bungie_name)
+        # The career "Opponents Defeated" total (kills + assists) lives in the Metrics
+        # component, not the historical-stats block — one extra call to surface it.
+        try:
+            profile = await ctx.service.get_profile(
+                participant.membership_type, participant.membership_id, [COMPONENT_METRICS]
+            )
+        except BungieAPIError:
+            profile = {}
+        report.opponents_defeated = read_opponents_defeated(profile)
+        ctx.crucible_reports[participant.membership_id] = report
+        return report
+
+    async def _competitive_report_for(participant: Participant) -> CrucibleReport:
+        """Build (and cache) a player's ranked-Competitive report. Bungie has no
+        account-merged competitive bucket, so this fetches each character's
+        GetHistoricalStats(modes=69) block and parse_competitive sums them."""
+        cached = ctx.competitive_reports.get(participant.membership_id)
+        if cached is not None:
+            return cached
+        try:
+            profile = await ctx.service.get_profile(
+                participant.membership_type, participant.membership_id, [COMPONENT_CHARACTERS]
+            )
+        except BungieAPIError:
+            profile = {}
+        char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
+        per_character: list[dict[str, Any]] = []
+        for char_id in char_ids:
+            try:
+                per_character.append(
+                    await ctx.service.get_historical_stats(
+                        participant.membership_type, participant.membership_id,
+                        char_id, COMPETITIVE_MODE,
+                    )
+                )
+            except BungieAPIError:
+                continue
+        report = parse_competitive(per_character, participant.bungie_name)
+        ctx.competitive_reports[participant.membership_id] = report
         return report
 
     async def _experience_for(participant: Participant) -> PlayerExperience:
@@ -1201,6 +1260,72 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return "\n".join(lines)
 
     @tool
+    async def crucible_report(player: str = "") -> str:
+        """How good a player is at BASE Crucible (regular PvP — Control, Clash,
+        Rumble, Iron Banner, etc.), as opposed to Trials of Osiris. Reports their
+        all-time matches, win rate, K/D, KDA, and a skill rating (Below average /
+        Average / Above average / Excellent). Use this for ANY question about a
+        player's general PvP/Crucible ability ("how good is X at Crucible/PvP?",
+        "what's X's Crucible K/D?", "is X good at PvP?"). For TRIALS specifically use
+        trials_report instead. Identify the player by Bungie name, position
+        ("second"), or "last"; a full Bungie name (Guardian#1234) is looked up
+        directly even if they weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _crucible_report_for(p)
+        if report.matches == 0:
+            return (
+                f"{p.bungie_name} has no Crucible matches on record "
+                "(never played PvP, or their profile is private)."
+            )
+        # Headline kill count is the career "Guardians defeated" metric (kills +
+        # assists, all Crucible — the number players see on stat trackers), falling
+        # back to final-blow kills only when a player's metrics are private. K/D stays
+        # the standard final-blows ratio (Bungie's killsDeathsRatio), independent of
+        # the kill count shown.
+        kills = report.opponents_defeated if report.opponents_defeated is not None else report.kills
+        return "\n".join([
+            f"{p.bungie_name} — Crucible (all PvP)",
+            f"  Guardian kills: {kills}",
+            f"  K/D: {report.kd}",
+            f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
+            f"  Assists: {report.assists}",
+        ])
+
+    @tool
+    async def competitive_report(player: str = "") -> str:
+        """How good a player is at the ranked COMPETITIVE playlist specifically (the
+        sweaty 3v3 ranked mode — Survival/Showdown etc.), as opposed to base Crucible
+        or Trials. Reports their all-time competitive matches, win rate, K/D, KDA, and
+        a skill rating. Use this only when the user names "competitive"/"comp"/"ranked"
+        ("how good is X at comp?", "X's competitive K/D?"). For general Crucible/PvP use
+        crucible_report; for Trials use trials_report. Identify the player by Bungie
+        name, position ("second"), or "last"; a full Bungie name (Guardian#1234) is
+        looked up directly even if they weren't in the scouted activity."""
+        p = await _resolve_player(ctx, player)
+        if p is None:
+            return _unresolved_player_message(ctx, player)
+        if not p.membership_id:
+            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+        report = await _competitive_report_for(p)
+        if report.matches == 0:
+            return (
+                f"{p.bungie_name} has no Competitive matches on record "
+                "(never played ranked, or their profile is private)."
+            )
+        return "\n".join([
+            f"{p.bungie_name} — Competitive (ranked)",
+            f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
+            f"  K/D: {report.kd} ({report.kills} kills / {report.deaths} deaths)",
+            f"  KDA: {report.kda}",
+            f"  Assists: {report.assists}",
+            f"  Rating: {report.rating}",
+        ])
+
+    @tool
     async def activity_report(player: str = "", activity: str = "") -> str:
         """How good a player is at ONE specific raid or dungeon — it auto-detects
         which. Use this whenever the user names a single activity: "how good is X at
@@ -1261,6 +1386,8 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         raid_report,
         dungeon_report,
         trials_report,
+        crucible_report,
+        competitive_report,
         activity_report,
         rank_players,
     ]

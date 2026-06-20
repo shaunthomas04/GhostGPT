@@ -166,6 +166,53 @@ class TrialsReport:
     flawless: int | None = None  # flawless runs; None when metrics are private
 
 
+# Bungie Metric: career "Opponents Defeated" in Crucible — every Guardian the player
+# helped defeat (final blows AND assists), across ALL Crucible (Quickplay, Competitive,
+# Iron Banner, Trials, ...), tracked from Season 1. This is the big "guardian kills"
+# number players recognise from in-game/emblem trackers; it's deliberately larger than
+# the historical-stats `kills` field, which counts final blows only.
+CRUCIBLE_OPPONENTS_DEFEATED_METRIC = 811894228
+
+
+# Base Crucible (all PvP) skill tiers. Like Trials it's competitive, so the rating
+# is driven by K/D and win rate rather than clears.
+CRUCIBLE_UNRATED = "Not enough Crucible games to rate"
+CRUCIBLE_BELOW_AVERAGE = "Below average"
+CRUCIBLE_AVERAGE = "Average"
+CRUCIBLE_ABOVE_AVERAGE = "Above average"
+CRUCIBLE_EXCELLENT = "Excellent"
+
+
+# DestinyActivityModeType for the ranked Competitive playlist, plus the key Bungie
+# returns it under from GetHistoricalStats. The account-merge endpoint has no
+# competitive bucket, so this is fetched per-character and summed.
+COMPETITIVE_MODE = 69
+_COMPETITIVE_KEY = "pvpCompetitive"
+
+
+@dataclass(slots=True)
+class CrucibleReport:
+    """A player's lifetime PvP performance — used for both base Crucible (all PvP)
+    and the Competitive playlist; the producing parser decides which. Base Crucible
+    is a true all-time aggregate read straight from Bungie's `allPvP.allTime` block
+    (no pagination, no cap); Competitive is summed across the player's characters."""
+
+    bungie_name: str
+    matches: int
+    wins: int
+    win_rate: float       # 0..1
+    kills: int
+    deaths: int
+    assists: int
+    kd: float
+    kda: float            # (kills + assists/2) / deaths, Bungie's killsDeathsAssists
+    rating: str           # one of the CRUCIBLE_* tiers
+    # Career "Opponents Defeated" (kills + assists, all Crucible, Season 1+) from the
+    # Metrics component — the big "guardian kills" number. None when metrics are
+    # private, or for Competitive (the metric is Crucible-wide, not per-playlist).
+    opponents_defeated: int | None = None
+
+
 def resolve_mode(activity_type: str) -> tuple[int, str]:
     """(Bungie mode id, label) for a scouting request. Empty, fireteam phrasing,
     or anything unrecognized → (0, "activity"), meaning "most recent of any kind"."""
@@ -348,19 +395,113 @@ def rate_trials(kd: float, win_rate: float, matches: int) -> str:
     return TRIALS_BELOW_AVERAGE
 
 
+def rate_crucible(kd: float, win_rate: float, matches: int) -> str:
+    """Deterministic base-Crucible skill tier. K/D drives it (individual skill); the
+    top tier also needs a winning record so a stat-padder on a losing account isn't
+    "Excellent". Thresholds are a touch lower than Trials' — base Crucible K/D runs
+    higher than the sweatier Trials population. Fixed so the same record always rates
+    the same (CLAUDE.md: deterministic, not LLM-judged)."""
+    if matches < 20:
+        return CRUCIBLE_UNRATED
+    if kd >= 1.4 and win_rate >= 0.53:
+        return CRUCIBLE_EXCELLENT
+    if kd >= 1.1:
+        return CRUCIBLE_ABOVE_AVERAGE
+    if kd >= 0.9:
+        return CRUCIBLE_AVERAGE
+    return CRUCIBLE_BELOW_AVERAGE
+
+
+def _pvp_report(
+    name: str, matches: int, wins: int, kills: int, deaths: int, assists: int,
+    kd: float, kda: float,
+) -> CrucibleReport:
+    """Assemble a CrucibleReport from summed PvP counters, deriving win rate and the
+    skill tier. Shared by base Crucible and Competitive so both rate identically."""
+    win_rate = round(wins / matches, 3) if matches else 0.0
+    return CrucibleReport(
+        bungie_name=name,
+        matches=matches,
+        wins=wins,
+        win_rate=win_rate,
+        kills=kills,
+        deaths=deaths,
+        assists=assists,
+        kd=kd,
+        kda=kda,
+        rating=rate_crucible(kd, win_rate, matches),
+    )
+
+
+def parse_crucible(stats: dict, name: str) -> CrucibleReport:
+    """Build a CrucibleReport from a GetHistoricalStatsForAccount payload's
+    `allPvP.allTime` block (already merged across characters). This is Bungie's
+    lifetime PvP aggregate, so — unlike Trials — every match the player has ever
+    played counts, with no pagination or cap."""
+    results = (stats.get("mergedAllCharacters", {}) or {}).get("results", {}) or {}
+    return _pvp_report(
+        name,
+        matches=int(_all_time(results, "allPvP", "activitiesEntered")),
+        wins=int(_all_time(results, "allPvP", "activitiesWon")),
+        kills=int(_all_time(results, "allPvP", "kills")),
+        deaths=int(_all_time(results, "allPvP", "deaths")),
+        assists=int(_all_time(results, "allPvP", "assists")),
+        kd=round(float(_all_time(results, "allPvP", "killsDeathsRatio")), 2),
+        kda=round(float(_all_time(results, "allPvP", "killsDeathsAssists")), 2),
+    )
+
+
+def parse_competitive(per_character: list[dict], name: str) -> CrucibleReport:
+    """Build a CrucibleReport for the ranked Competitive playlist by summing each
+    character's GetHistoricalStats(modes=69) `pvpCompetitive.allTime` block. Bungie
+    exposes no account-merged competitive bucket, so the additive counters are summed
+    across characters and the ratios (K/D, KDA) are recomputed from those totals —
+    never averaged, which would be wrong."""
+    matches = wins = kills = deaths = assists = 0
+    for response in per_character:
+        block = (response.get(_COMPETITIVE_KEY, {}) or {}).get("allTime", {}) or {}
+        matches += int(_stat(block, "activitiesEntered"))
+        wins += int(_stat(block, "activitiesWon"))
+        kills += int(_stat(block, "kills"))
+        deaths += int(_stat(block, "deaths"))
+        assists += int(_stat(block, "assists"))
+    kd = round(kills / deaths, 2) if deaths else float(kills)
+    kda = round((kills + assists / 2) / deaths, 2) if deaths else float(kills + assists / 2)
+    return _pvp_report(name, matches, wins, kills, deaths, assists, kd, kda)
+
+
+def _metrics(profile: dict) -> dict:
+    """The Metrics component (1100) map from a profile payload, or {} when private."""
+    return (profile.get("metrics", {}) or {}).get("data", {}).get("metrics", {}) or {}
+
+
+def _metric_value(node: dict) -> int:
+    """The progress value of one metric node."""
+    return int(node.get("objectiveProgress", {}).get("progress", 0) or 0)
+
+
 def read_flawless(profile: dict) -> int | None:
     """All-time Trials flawless-run count from a profile's Metrics component
     (component 1100), summed across every era metric (see TRIALS_FLAWLESS_METRICS) so
     a player's whole Trials history counts — not just the current era. None when the
     metrics are private or expose none of the flawless counters (so the report can
     omit the line rather than show a misleading 0)."""
-    metrics = (profile.get("metrics", {}) or {}).get("data", {}).get("metrics", {}) or {}
+    metrics = _metrics(profile)
     if not metrics:
         return None
     nodes = [metrics[str(h)] for h in TRIALS_FLAWLESS_METRICS if str(h) in metrics]
     if not nodes:
         return None
-    return sum(int(n.get("objectiveProgress", {}).get("progress", 0) or 0) for n in nodes)
+    return sum(_metric_value(n) for n in nodes)
+
+
+def read_opponents_defeated(profile: dict) -> int | None:
+    """Career Crucible "Opponents Defeated" (kills + assists across all Crucible,
+    Season 1+) from the Metrics component — the big "guardian kills" number players
+    recognise, distinct from the historical-stats `kills` (final blows only). None
+    when metrics are private or the counter is absent (so the line can be omitted)."""
+    node = _metrics(profile).get(str(CRUCIBLE_OPPONENTS_DEFEATED_METRIC))
+    return _metric_value(node) if node is not None else None
 
 
 def build_trials_report(history_pages: list[dict], name: str) -> TrialsReport:

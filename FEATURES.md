@@ -76,6 +76,18 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       from mode-84 match history (Bungie has no Trials lifetime stat block); flawless
       count from the Metrics component (1100), omitted when a player's metrics are
       private.
+- [x] Crucible (base PvP) report — `crucible_report` (matches, win rate, K/D, KDA,
+      skill rating Below average→Excellent). Read straight from the account's
+      `allPvP.allTime` block, so it's a true lifetime aggregate with no
+      match-history pagination or cap (unlike Trials). For TRIALS specifically the
+      LLM uses `trials_report`; plain "Crucible"/"PvP" routes here. Competitive is
+      INCLUDED in this all-PvP total.
+- [x] Competitive (ranked) report — `competitive_report`, scoped to the ranked
+      playlist (DestinyActivityModeType 69). Bungie has no account-merged
+      competitive bucket, so it sums each character's GetHistoricalStats(modes=69)
+      `pvpCompetitive.allTime` block and recomputes the ratios from the totals.
+      Same CrucibleReport shape/rating. The LLM routes "competitive"/"comp"/"ranked"
+      here; general PvP stays on `crucible_report`.
 - [x] Raid & dungeon reports — `raid_report` / `dungeon_report` (raid.report-style).
       Per activity: CLEARS = final-encounter completions (checkpoint runs included,
       from AggregateActivityStats) and FASTEST = a verified start-to-finish full

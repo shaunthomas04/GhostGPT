@@ -159,6 +159,23 @@ class BungieService:
             f"/Destiny2/{membership_type}/Account/{membership_id}/Stats/"
         )
 
+    async def get_historical_stats(
+        self,
+        membership_type: int,
+        membership_id: str,
+        character_id: str,
+        modes: int,
+    ) -> dict[str, Any]:
+        """One character's historical stats filtered to a single activity mode
+        (DestinyActivityModeType), keyed by the mode's camelCase name — e.g.
+        `modes=69` returns `{"pvpCompetitive": {"allTime": {...}}}`. Used for modes
+        the account-merge endpoint doesn't break out (Competitive, Quickplay)."""
+        return await self._get(
+            f"/Destiny2/{membership_type}/Account/{membership_id}"
+            f"/Character/{character_id}/Stats/",
+            modes=modes,
+        )
+
     async def search_player_by_bungie_name(self, name: str, code: int) -> list[dict[str, Any]]:
         """Find Destiny accounts by global Bungie name ("Guardian#1234"). Searches
         all platforms (membershipType -1); returns matching userInfoCards."""

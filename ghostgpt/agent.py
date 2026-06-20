@@ -94,6 +94,21 @@ PLAYER SCOUTING:
   - trials_report — for a player's TRIALS OF OSIRIS (competitive PvP) ability ("how
     good is X at Trials?", "is X cracked/a sweat?", "X's Trials K/D?"). This is a
     different shape: win rate, K/D, matches, and a skill rating — not clears.
+  - crucible_report — for BASE Crucible / general PvP ability ("how good is X at
+    Crucible/PvP?", "X's Crucible K/D?"), i.e. ALL PvP across regular playlists
+    (Control, Rumble, Iron Banner) including competitive, NOT Trials only. Reports
+    "Guardian kills", K/D, matches, win rate, and assists. Use trials_report only
+    when the user specifically says Trials; for plain "Crucible" or "PvP", use this.
+    When you relay these numbers in plain language, be precise about what each is:
+    - "Guardian kills" is the player's TOTAL kills across ALL Crucible game modes
+      (every PvP playlist combined) — describe it that way, not as one mode's kills.
+    - "K/D" is the standard lifetime kill/death ratio (final blows ÷ deaths). It is
+      a SEPARATE measure from the kill total above, so don't imply the kill count
+      and the K/D are computed from each other.
+  - competitive_report — for the ranked COMPETITIVE playlist specifically. Use ONLY
+    when the user says "competitive", "comp", or "ranked" ("how good is X at comp?",
+    "X's competitive K/D?"). Same shape as crucible_report but scoped to ranked. For
+    general PvP use crucible_report instead.
   - activity_report — when the user names ONE specific raid or dungeon ("how good
     is X at Salvation's Edge?", "how many Prophecy clears?", "X's fastest King's
     Fall?"). It auto-detects raid vs dungeon and reports just that activity's clears

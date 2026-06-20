@@ -22,13 +22,17 @@ from ghostgpt.scouting import (
     count_activity_completions,
     is_fireteam_request,
     parse_bungie_name,
+    parse_competitive,
+    parse_crucible,
     parse_experience,
     parse_pgcr,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
+    rate_crucible,
     rate_experience,
     rate_trials,
     read_flawless,
+    read_opponents_defeated,
     resolve_mode,
 )
 from ghostgpt.tools import create_tools
@@ -112,14 +116,26 @@ def _pgcr(reference_id: int = 9001) -> dict[str, Any]:
     }
 
 
-def _stats(raid: int = 0, dungeon: int = 0, pve: int = 0, pvp: int = 0, kd: float = 0.0) -> dict[str, Any]:
+def _stats(
+    raid: int = 0, dungeon: int = 0, pve: int = 0, pvp: int = 0, kd: float = 0.0,
+    pvp_wins: int = 0, pvp_kills: int = 0, pvp_deaths: int = 0, pvp_assists: int = 0,
+    kda: float = 0.0,
+) -> dict[str, Any]:
     return {
         "mergedAllCharacters": {
             "results": {
                 "raid": {"allTime": {"activitiesCleared": _leaf(raid)}},
                 "dungeon": {"allTime": {"activitiesCleared": _leaf(dungeon)}},
                 "allPvE": {"allTime": {"activitiesEntered": _leaf(pve)}},
-                "allPvP": {"allTime": {"activitiesEntered": _leaf(pvp), "killsDeathsRatio": _leaf(kd)}},
+                "allPvP": {"allTime": {
+                    "activitiesEntered": _leaf(pvp),
+                    "activitiesWon": _leaf(pvp_wins),
+                    "kills": _leaf(pvp_kills),
+                    "deaths": _leaf(pvp_deaths),
+                    "assists": _leaf(pvp_assists),
+                    "killsDeathsRatio": _leaf(kd),
+                    "killsDeathsAssists": _leaf(kda),
+                }},
             }
         }
     }
@@ -136,6 +152,7 @@ class StubScoutService:
         search_results: dict[str, list[dict[str, Any]]] | None = None,
         history_by_member: dict[str, list[dict[str, Any]]] | None = None,
         pgcr_by_id: dict[str, dict[str, Any]] | None = None,
+        historical_by_char: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._activities = activities if activities is not None else [
             {"period": "2026-06-16T20:00:00Z", "activityDetails": {"instanceId": "act-1"}}
@@ -147,8 +164,10 @@ class StubScoutService:
         self._search = search_results or {}
         self._history_by_member = history_by_member or {}
         self._pgcr_by_id = pgcr_by_id or {}
+        self._historical_by_char = historical_by_char or {}
         self.history_calls: list[tuple[str, int]] = []
         self.stats_calls: list[str] = []
+        self.historical_calls: list[tuple[str, int]] = []
 
     async def get_activity_history(
         self, mt: int, mid: str, character_id: str, mode: int = 0, count: int = 10, page: int = 0
@@ -170,6 +189,10 @@ class StubScoutService:
 
     async def get_aggregate_activity_stats(self, mt: int, mid: str, character_id: str) -> dict[str, Any]:
         return self._aggregates.get((mid, character_id), {"activities": []})
+
+    async def get_historical_stats(self, mt: int, mid: str, character_id: str, modes: int) -> dict[str, Any]:
+        self.historical_calls.append((character_id, modes))
+        return self._historical_by_char.get(character_id, {})
 
     async def search_player_by_bungie_name(self, name: str, code: int) -> list[dict[str, Any]]:
         return self._search.get(f"{name}#{code}", [])
@@ -296,6 +319,76 @@ def test_read_flawless() -> None:
     assert read_flawless({}) is None
     assert read_flawless({"metrics": {"data": {"metrics": {}}}}) is None
     assert read_flawless({"metrics": {"data": {"metrics": {"999": {}}}}}) is None
+
+
+def test_parse_crucible_reads_all_pvp_lifetime_block() -> None:
+    report = parse_crucible(
+        _stats(pvp=500, pvp_wins=275, pvp_kills=6000, pvp_deaths=4000,
+               pvp_assists=1500, kd=1.5, kda=1.69),
+        "X#0001",
+    )
+    assert report.matches == 500 and report.wins == 275
+    assert report.win_rate == 0.55
+    assert report.kills == 6000 and report.deaths == 4000 and report.assists == 1500
+    assert report.kd == 1.5 and report.kda == 1.69
+    assert report.rating == "Excellent"  # K/D 1.5, win rate 0.55
+
+
+def test_parse_crucible_no_pvp_record() -> None:
+    report = parse_crucible(_stats(), "X#0001")
+    assert report.matches == 0 and report.win_rate == 0.0
+
+
+def _competitive(entered: int, won: int, kills: int, deaths: int, assists: int) -> dict[str, Any]:
+    """One character's GetHistoricalStats(modes=69) response."""
+    return {"pvpCompetitive": {"allTime": {
+        "activitiesEntered": _leaf(entered),
+        "activitiesWon": _leaf(won),
+        "kills": _leaf(kills),
+        "deaths": _leaf(deaths),
+        "assists": _leaf(assists),
+    }}}
+
+
+def test_parse_competitive_sums_across_characters_and_recomputes_ratios() -> None:
+    # Two characters; totals: 150 matches, 80 wins, 1200 kills, 1000 deaths, 600 assists.
+    per_character = [
+        _competitive(100, 55, 800, 600, 400),
+        _competitive(50, 25, 400, 400, 200),
+    ]
+    report = parse_competitive(per_character, "X#0001")
+
+    assert report.matches == 150 and report.wins == 80
+    assert report.kills == 1200 and report.deaths == 1000 and report.assists == 600
+    assert report.win_rate == round(80 / 150, 3)
+    assert report.kd == 1.2                       # 1200 / 1000
+    assert report.kda == round((1200 + 600 / 2) / 1000, 2)  # 1.5, recomputed not averaged
+
+
+def test_parse_competitive_no_record() -> None:
+    assert parse_competitive([], "X#0001").matches == 0
+    assert parse_competitive([{}], "X#0001").matches == 0
+
+
+def test_read_opponents_defeated() -> None:
+    def profile(value: int) -> dict:
+        return {"metrics": {"data": {"metrics": {"811894228": {"objectiveProgress": {"progress": value}}}}}}
+
+    assert read_opponents_defeated(profile(72428)) == 72428
+    assert read_opponents_defeated(profile(0)) == 0
+    # Metrics private/absent, or the counter missing → None (omit the line).
+    assert read_opponents_defeated({}) is None
+    assert read_opponents_defeated({"metrics": {"data": {"metrics": {}}}}) is None
+    assert read_opponents_defeated({"metrics": {"data": {"metrics": {"999": {}}}}}) is None
+
+
+def test_rate_crucible_tiers() -> None:
+    assert rate_crucible(1.5, 0.55, 200) == "Excellent"
+    assert rate_crucible(1.5, 0.45, 200) == "Above average"  # high K/D, losing record
+    assert rate_crucible(1.2, 0.45, 200) == "Above average"
+    assert rate_crucible(0.95, 0.45, 200) == "Average"
+    assert rate_crucible(0.7, 0.45, 200) == "Below average"
+    assert rate_crucible(2.0, 0.7, 15) == "Not enough Crucible games to rate"
 
 
 def test_rate_trials_tiers() -> None:
@@ -629,6 +722,102 @@ async def test_trials_report_no_history() -> None:
     result = await tools["trials_report"].ainvoke({"player": "Slizzy#1876"})
 
     assert "no Trials of Osiris matches" in result
+
+
+async def test_crucible_report_tool() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        stats_by_member={"px": _stats(
+            pvp=500, pvp_wins=275, pvp_kills=6000, pvp_deaths=4000,
+            pvp_assists=1500, kd=1.5, kda=1.69,
+        )},
+        profile_by_member={"px": {
+            "metrics": {"data": {"metrics": {"811894228": {"objectiveProgress": {"progress": 7500}}}}},
+        }},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["crucible_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Crucible (all PvP)" in result
+    assert "Matches: 500 (won 275, 55% win rate)" in result
+    # Kill count is the career Guardians-defeated metric (kills + assists), but K/D
+    # stays the standard final-blows ratio (1.5).
+    assert "Guardian kills: 7500" in result
+    assert "K/D: 1.5" in result
+    assert "Rating" not in result  # crucible report no longer gives a skill rating
+
+    # Second lookup reuses the cache (no second account-stats fetch).
+    await tools["crucible_report"].ainvoke({"player": "Slizzy#1876"})
+    assert service.stats_calls.count("px") == 1
+
+
+async def test_crucible_report_no_pvp() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        stats_by_member={"px": _stats()},  # no PvP matches
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["crucible_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Crucible matches" in result
+
+
+async def test_competitive_report_tool_sums_characters() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-a": {}, "char-b": {}}}}},
+        historical_by_char={
+            "char-a": _competitive(100, 55, 800, 600, 400),
+            "char-b": _competitive(50, 25, 400, 400, 200),
+        },
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "Competitive (ranked)" in result
+    assert "Matches: 150 (won 80, 53% win rate)" in result
+    assert "K/D: 1.2 (1200 kills / 1000 deaths)" in result
+    assert "KDA: 1.5" in result
+    # Fetched each character with the competitive mode (69).
+    assert ("char-a", 69) in service.historical_calls
+    assert ("char-b", 69) in service.historical_calls
+
+    # Second lookup reuses the cache (no re-fetch).
+    before = len(service.historical_calls)
+    await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
+    assert len(service.historical_calls) == before
+
+
+async def test_competitive_report_no_record() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-a": {}}}}},
+        historical_by_char={"char-a": {}},  # no competitive block
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    result = await tools["competitive_report"].ainvoke({"player": "Slizzy#1876"})
+
+    assert "no Competitive matches" in result
 
 
 async def test_analyze_player_uses_aggregate_when_merged_raid_is_zero() -> None:
