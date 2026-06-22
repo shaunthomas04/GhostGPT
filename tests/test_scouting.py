@@ -6,6 +6,7 @@ Two layers, both network-free:
     BungieService and a stub manifest (CLAUDE.md: all external calls mockable).
 """
 
+import json
 from typing import Any
 
 from ghostgpt.inventory import CharacterInfo, SessionContext
@@ -684,10 +685,12 @@ async def test_rank_players_orders_by_raid_clears() -> None:
     await tools["scout_players"].ainvoke({"activity_type": "raid"})
     result = await tools["rank_players"].ainvoke({})
 
-    lines = [ln for ln in result.splitlines() if ln.strip().startswith(("1.", "2.", "3."))]
-    assert "Ace#0001" in lines[0] and RATING_EXPERT in lines[0]
-    assert "Cy#0003" in lines[1]
-    assert "Bex#0002" in lines[2]
+    data = json.loads(result)
+    assert data["kind"] == "player_ranking"
+    entries = data["entries"]
+    assert [e["bungie_name"] for e in entries] == ["Ace#0001", "Cy#0003", "Bex#0002"]
+    assert [e["rank"] for e in entries] == [1, 2, 3]
+    assert entries[0]["rating"] == RATING_EXPERT
 
 
 async def test_analyze_player_specific_activity_clears() -> None:
@@ -1379,3 +1382,150 @@ async def test_mode_scout_preserves_the_fireteam_roster() -> None:
     await tools["scout_players"].ainvoke({"activity_type": "raid"})  # mode 4
     assert ctx.fireteam is fireteam            # fireteam preserved
     assert ctx.last_scout is not fireteam      # focus moved to the raid roster
+
+
+# ── Structured JSON contract (activity lookups → UI components) ────────────────
+
+
+async def test_scout_players_returns_structured_payload() -> None:
+    service = StubScoutService()
+    tools = _tools(service)
+
+    data = json.loads(await tools["scout_players"].ainvoke({"activity_type": ""}))
+
+    assert data["kind"] == "scout" and data["ok"] is True
+    assert data["activity_name"] == "Salvation's Edge"
+    assert data["activity_id"] == "act-1"
+    assert [p["position"] for p in data["participants"]] == [1, 2, 3]
+    assert data["participants"][1]["bungie_name"] == "Bex#0002"
+    assert data["participants"][1]["character_class"] == "Titan"
+    # The summary still carries the Ghost-voice prose for direct rendering.
+    assert "Salvation's Edge" in data["summary"]
+
+
+async def test_crucible_report_structured_fields() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        stats_by_member={"px": _stats(
+            pvp=500, pvp_wins=275, pvp_kills=6000, pvp_deaths=4000,
+            pvp_assists=1500, kd=1.5, kda=1.69,
+        )},
+        profile_by_member={"px": {
+            "metrics": {"data": {"metrics": {"811894228": {"objectiveProgress": {"progress": 7500}}}}},
+        }},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    data = json.loads(await tools["crucible_report"].ainvoke({"player": "Slizzy#1876"}))
+
+    assert data["kind"] == "crucible_report"
+    assert data["matches"] == 500 and data["wins"] == 275 and data["win_rate"] == 0.55
+    assert data["kd"] == 1.5 and data["kda"] == 1.69
+    # guardian_kills is the career metric; raw final-blow kills stay separate.
+    assert data["guardian_kills"] == 7500 and data["opponents_defeated"] == 7500
+    assert data["kills"] == 6000
+
+
+async def test_raid_report_structured_clear_entries() -> None:
+    service = StubScoutService(
+        profile_by_member={"p1": {"characters": {"data": {"char-p1": {}}}}},
+        aggregates={
+            ("p1", "char-p1"): {"activities": [
+                {"activityHash": 8001, "values": {"activityCompletions": _leaf(4)}},
+                {"activityHash": 7001, "values": {"activityCompletions": _leaf(1)}},
+            ]}
+        },
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    data = json.loads(await tools["raid_report"].ainvoke({"player": "first"}))
+
+    assert data["kind"] == "raid_report" and data["activity_kind"] == "raid"
+    assert data["total_clears"] == 5
+    by_name = {e["name"]: e for e in data["entries"]}
+    assert by_name["Vault of Glass"]["clears"] == 4
+    # No history → fastest full clear can't be verified → checkpoint_only, no time.
+    assert by_name["Vault of Glass"]["full_clear"] == "checkpoint_only"
+    assert by_name["Vault of Glass"]["fastest_seconds"] is None
+
+
+async def test_nightfall_report_structured_fields() -> None:
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {
+            "characters": {"data": {"char-a": {}}},
+            "metrics": {"data": {"metrics": {"2920064672": {"objectiveProgress": {"progress": 340000}}}}},
+        }},
+        aggregates={("px", "char-a"): {"activities": [
+            {"activityHash": 5001, "values": {"activityCompletions": _leaf(6)}},
+            {"activityHash": 5002, "values": {"activityCompletions": _leaf(3)}},
+        ]}},
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    data = json.loads(await tools["nightfall_report"].ainvoke({"player": "Slizzy#1876"}))
+
+    assert data["kind"] == "nightfall_report"
+    assert data["gm_clears"] == 9
+    assert data["top_entries"][0]["name"] == "The Corrupted"
+    assert data["best_scores"][0] == {"strike": "The Corrupted", "score": 340000}
+
+
+async def test_activity_report_structured_fields_verified() -> None:
+    history = {"px": [
+        {"activityDetails": {"referenceId": 9001, "instanceId": "se-full"},
+         "values": {"completed": _leaf(1.0), "activityDurationSeconds": _leaf(1500)}},
+    ]}
+    pgcrs = {"se-full": {"activityWasStartedFromBeginning": True,
+                         "entries": [{"values": {"activityDurationSeconds": _leaf(1500)}}]}}
+    service = StubScoutService(
+        search_results={"Slizzy#1876": [{
+            "membershipId": "px", "membershipType": 3,
+            "bungieGlobalDisplayName": "Slizzy", "bungieGlobalDisplayNameCode": 1876,
+        }]},
+        profile_by_member={"px": {"characters": {"data": {"char-px": {}}}}},
+        aggregates={("px", "char-px"): {"activities": [
+            {"activityHash": 9001, "values": {"activityCompletions": _leaf(3)}},
+        ]}},
+        history_by_member=history,
+        pgcr_by_id=pgcrs,
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+    data = json.loads(await tools["activity_report"].ainvoke(
+        {"player": "Slizzy#1876", "activity": "salvations edge"}
+    ))
+
+    assert data["kind"] == "activity_report"
+    assert data["activity"] == "Salvation's Edge" and data["activity_kind"] == "raid"
+    assert data["clears"] == 3
+    assert data["full_clear"] == "verified"
+    assert data["fastest_seconds"] == 1500 and data["fastest_display"] == "25:00"
+
+
+async def test_lookup_notice_shape_for_unresolved_and_unknown_cases() -> None:
+    service = StubScoutService(search_results={})  # name lookup returns nothing
+    tools = _tools(service)
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})
+
+    # Unresolvable full Bungie name → a player_unresolved notice.
+    notice = json.loads(await tools["raid_report"].ainvoke({"player": "Ghost#0000"}))
+    assert notice["kind"] == "notice" and notice["ok"] is False
+    assert notice["tool"] == "raid_report" and notice["status"] == "player_unresolved"
+    assert "couldn't find" in notice["summary"].lower()
+
+    # Unknown activity name → an unknown_activity notice from activity_report.
+    unknown = json.loads(await tools["activity_report"].ainvoke(
+        {"player": "first", "activity": "Some Made-Up Strike"}
+    ))
+    assert unknown["kind"] == "notice" and unknown["status"] == "unknown_activity"

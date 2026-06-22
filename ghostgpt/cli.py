@@ -9,6 +9,7 @@ agent and print Ghost's reply.
 """
 
 import asyncio
+import json
 import sys
 from typing import Any
 
@@ -39,6 +40,24 @@ async def _resolve_tokens(force_reauth: bool) -> dict[str, Any]:
     return tokens
 
 
+def _render(final_text: str) -> str:
+    """For an activity-lookup turn the agent's final answer is structured JSON (which
+    the web UI renders into components); in the terminal we show its human-readable
+    `summary` instead. Plain replies pass through unchanged."""
+    try:
+        payload = json.loads(final_text)
+    except (ValueError, TypeError):
+        return final_text
+    if isinstance(payload, dict) and isinstance(payload.get("summary"), str):
+        return payload["summary"]
+    if isinstance(payload, list):  # multiple lookups (e.g. a comparison)
+        summaries = [p["summary"] for p in payload
+                     if isinstance(p, dict) and isinstance(p.get("summary"), str)]
+        if summaries:
+            return "\n\n".join(summaries)
+    return final_text
+
+
 async def _chat_turn(agent: Any, config: dict[str, Any], user_input: str) -> None:
     final_text = ""
     async for update in agent.astream(
@@ -56,7 +75,7 @@ async def _chat_turn(agent: Any, config: dict[str, Any], user_input: str) -> Non
                         print(f"  ⋯ {names}")
                     elif message.content:
                         final_text = str(message.content)
-    print(f"\nGhost: {final_text or '(no response)'}\n")
+    print(f"\nGhost: {_render(final_text) or '(no response)'}\n")
 
 
 async def run() -> None:
