@@ -342,11 +342,9 @@ def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | N
     return by_handle[best[0]] if best else None
 
 
-async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> ScoutedActivity | None:
-    """Find the user's most recent (optionally mode-filtered) activity, read its
-    roster, and cache it on the session. Returns the roster, or None if no character
-    or activity was found. Shared by the scout_players tool, startup preloading, and
-    on-demand resolution."""
+async def _fetch_roster(ctx: SessionContext, activity_type: str) -> ScoutedActivity | None:
+    """Fetch and parse the most recent (optionally mode-filtered) activity's roster.
+    Pure read — does NOT mutate session state. None if no character or activity found."""
     if not ctx.characters:
         await refresh_profile(ctx)
     if not ctx.characters:
@@ -372,7 +370,24 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     pgcr = await ctx.service.get_post_game_carnage_report(activity_id)
     roster = parse_pgcr(pgcr, activity_id, label, ctx.manifest)
     roster.from_fireteam_request = is_fireteam_request(activity_type)
+    return roster
+
+
+async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> ScoutedActivity | None:
+    """Scout the user's most recent (optionally mode-filtered) activity and cache the
+    roster as the one in focus. Returns the roster, or None if no character or activity
+    was found. Shared by the scout_players tool, startup preloading, and on-demand
+    resolution."""
+    roster = await _fetch_roster(ctx, activity_type)
+    if roster is None:
+        return None
     ctx.last_scout = roster
+    # A mode-0 scout (empty/"fireteam"/unrecognized activity_type) is the most recent
+    # activity of ANY kind — i.e. the actual fireteam. Remember it separately so a
+    # later mode-specific scout (e.g. "raid") doesn't drop teammates we can resolve by
+    # name. resolve_mode maps exactly these cases to mode 0.
+    if resolve_mode(activity_type)[0] == 0:
+        ctx.fireteam = roster
     ctx.player_analyses = {}  # new roster → discard stale per-player caches
     ctx.raid_reports = {}
     ctx.dungeon_reports = {}
@@ -386,6 +401,17 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     return roster
 
 
+async def _ensure_fireteam(ctx: SessionContext) -> None:
+    """Populate ctx.fireteam (the most-recent-activity roster) WITHOUT disturbing the
+    roster currently in focus or its caches. No-op if already loaded. Used so a
+    teammate's name still resolves after a mode-specific scout replaced last_scout."""
+    if ctx.fireteam is not None:
+        return
+    roster = await _fetch_roster(ctx, "")
+    if roster is not None:
+        ctx.fireteam = roster
+
+
 async def preload_fireteam(ctx: SessionContext) -> ScoutedActivity | None:
     """Best-effort: load the most recent activity's roster into session memory at
     startup, so the user can immediately ask about teammates by name. Never raises."""
@@ -396,20 +422,33 @@ async def preload_fireteam(ctx: SessionContext) -> ScoutedActivity | None:
 
 
 async def _resolve_player(ctx: SessionContext, query: str) -> Participant | None:
-    """Resolve a player to scout. Order (per the desired pipeline): check the recent
-    fireteam first — scouting the most recent activity if we don't have a roster yet
-    and the query is a plain name — then, for a full Bungie name ("Guardian#1234"),
-    look them up directly through the Bungie API."""
-    if ctx.last_scout is None and query.strip() and parse_bungie_name(query) is None:
-        await _perform_scout(ctx, "")  # pull the recent fireteam to match against
-    if ctx.last_scout is not None:
-        roster_match = _resolve_participant(ctx.last_scout, query)
-        if roster_match is not None:
-            return roster_match
-    parsed = parse_bungie_name(query)
-    if parsed is None:
+    """Resolve a player to scout, in the order the user expects:
+    1. fuzzy-match against the roster currently in focus (`last_scout`);
+    2. fuzzy-match against the stable fireteam roster (the people they're playing
+       with) — so a teammate still resolves even after a mode-specific scout
+       (e.g. "raid") replaced `last_scout` with a roster that doesn't include them;
+    3. only then, for a full Bungie name ("Guardian#1234"), look them up directly
+       through the Bungie API.
+    Both rosters are scouted on demand if we don't have them yet and the query is a
+    plain name."""
+    is_bungie_name = parse_bungie_name(query) is not None
+
+    # Make sure we have something to match a plain name against.
+    if query.strip() and not is_bungie_name:
+        if ctx.last_scout is None:
+            await _perform_scout(ctx, "")  # also populates ctx.fireteam (mode 0)
+        elif ctx.fireteam is None:
+            await _ensure_fireteam(ctx)  # focused roster exists, but no fireteam yet
+
+    for roster in (ctx.last_scout, ctx.fireteam):
+        if roster is not None:
+            match = _resolve_participant(roster, query)
+            if match is not None:
+                return match
+
+    if not is_bungie_name:
         return None
-    name, code = parsed
+    name, code = parse_bungie_name(query)  # type: ignore[misc]
     try:
         results = await ctx.service.search_player_by_bungie_name(name, code)
     except BungieAPIError:

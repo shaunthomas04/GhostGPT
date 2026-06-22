@@ -1328,3 +1328,54 @@ async def test_analyze_unknown_name_without_code_lists_roster() -> None:
 
     assert "couldn't match" in result.lower()
     assert "Ace#0001" in result  # roster listed so the user can pick
+
+
+# ── Fireteam-aware player resolution ──────────────────────────────────────────
+
+
+async def test_resolve_player_falls_back_to_fireteam_after_mode_scout() -> None:
+    # The reported bug: a mode-specific scout (e.g. "raid") replaced last_scout with a
+    # roster that doesn't include a teammate, but they ARE in the preloaded fireteam.
+    # Asking about them by plain name must still resolve them via the fireteam fallback,
+    # not error out.
+    from ghostgpt.tools import _resolve_player
+
+    manifest = StubScoutManifest()
+    raid_pgcr = {
+        "period": "2026-06-17T20:00:00Z",
+        "activityDetails": {"referenceId": 8001, "instanceId": "raid-1", "mode": 4},
+        "entries": [_entry("DeCaps", 7424, "dec", char_class="Hunter")],
+    }
+    fireteam_pgcr = {
+        "period": "2026-06-17T22:00:00Z",
+        "activityDetails": {"referenceId": 9001, "instanceId": "ft-1", "mode": 0},
+        "entries": [
+            _entry("DeCaps", 7424, "dec", char_class="Hunter"),
+            _entry("Roach, Steed of Geralt", 7159, "roa", char_class="Hunter"),
+        ],
+    }
+    ctx = _ctx(StubScoutService())
+    ctx.last_scout = parse_pgcr(raid_pgcr, "raid-1", "Raid", manifest)        # no Roach
+    ctx.fireteam = parse_pgcr(fireteam_pgcr, "ft-1", "activity", manifest)    # has Roach
+
+    p = await _resolve_player(ctx, "roach")  # plain name, no #code
+
+    assert p is not None
+    assert p.bungie_name == "Roach, Steed of Geralt#7159"
+    assert p.membership_id == "roa"
+
+
+async def test_mode_scout_preserves_the_fireteam_roster() -> None:
+    # An empty scout records the fireteam; a later mode-specific scout updates the
+    # focused roster but must NOT overwrite the stable fireteam.
+    service = StubScoutService()
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": ""})  # mode 0 → fireteam
+    ctx = _LAST_CTX["ctx"]
+    fireteam = ctx.fireteam
+    assert fireteam is not None and ctx.last_scout is fireteam
+
+    await tools["scout_players"].ainvoke({"activity_type": "raid"})  # mode 4
+    assert ctx.fireteam is fireteam            # fireteam preserved
+    assert ctx.last_scout is not fireteam      # focus moved to the raid roster
