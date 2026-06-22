@@ -87,6 +87,17 @@ button {
   color: #5a606c;
 }
 
+.notice {
+  max-width: 340px;
+  margin-bottom: 20px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(214, 122, 95, 0.08);
+  border: 1px solid rgba(214, 122, 95, 0.25);
+  color: #e0a594;
+  font-size: 13.5px;
+}
+
 /* ── App shell ────────────────────────────────────────────────── */
 .app {
   height: 100%;
@@ -228,6 +239,30 @@ button {
   background: var(--panel);
   border: 1px solid var(--line);
   border-bottom-left-radius: 5px;
+}
+
+.row.ghost .bubble.error {
+  border-color: rgba(214, 122, 95, 0.4);
+  color: #e0a594;
+}
+
+.retry {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 2px 4px;
+  transition: color 0.12s;
+}
+
+.retry:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.retry:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .trace {

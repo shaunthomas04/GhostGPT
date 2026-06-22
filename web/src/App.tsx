@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AuthExpiredError, sendMessage } from "./api";
+import { AgentError, AuthExpiredError, sendMessage } from "./api";
 import { clearAuth, connectBungie, getAuth } from "./auth";
 import type { BungieAuth, ChatMessage } from "./types";
 
@@ -20,6 +20,7 @@ const SUGGESTIONS = [
 
 export default function App() {
   const [auth, setAuth] = useState<BungieAuth | null>(() => getAuth());
+  const [notice, setNotice] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,18 +31,18 @@ export default function App() {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
-  function disconnect() {
+  function disconnect(reason = "") {
     clearAuth();
     setAuth(null);
     setMessages([]);
+    setNotice(reason);
   }
 
   async function send(text: string) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
 
-    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", text: trimmed };
-    setMessages((m) => [...m, userMsg]);
+    setMessages((m) => [...m, { id: crypto.randomUUID(), role: "user", text: trimmed }]);
     setInput("");
     setBusy(true);
 
@@ -53,16 +54,16 @@ export default function App() {
       ]);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
-        disconnect();
+        disconnect(err.message);
         return;
       }
+      const text2 =
+        err instanceof AgentError || err instanceof Error
+          ? err.message
+          : "Something went wrong, Guardian.";
       setMessages((m) => [
         ...m,
-        {
-          id: crypto.randomUUID(),
-          role: "ghost",
-          text: err instanceof Error ? err.message : "Something went wrong, Guardian.",
-        },
+        { id: crypto.randomUUID(), role: "ghost", text: text2, error: true, retry: trimmed },
       ]);
     } finally {
       setBusy(false);
@@ -75,6 +76,7 @@ export default function App() {
         <Ghostmark />
         <h1>GhostGPT</h1>
         <p>Your Destiny 2 companion. Connect your Bungie account to begin.</p>
+        {notice && <div className="notice">{notice}</div>}
         <button className="connect" onClick={connectBungie}>
           Connect with Bungie
         </button>
@@ -95,7 +97,7 @@ export default function App() {
             </span>
           </div>
         </div>
-        <button className="ghostbtn" onClick={disconnect}>
+        <button className="ghostbtn" onClick={() => disconnect()}>
           Disconnect
         </button>
       </header>
@@ -116,8 +118,13 @@ export default function App() {
 
         {messages.map((m) => (
           <div key={m.id} className={`row ${m.role}`}>
-            <div className="bubble">{m.text}</div>
-            {m.tools && m.tools.length > 0 && (
+            <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>
+            {m.error && m.retry && (
+              <button className="retry" onClick={() => send(m.retry!)} disabled={busy}>
+                ↻ Try again
+              </button>
+            )}
+            {!m.error && m.tools && m.tools.length > 0 && (
               <div className="trace">· {Array.from(new Set(m.tools)).join(" · ")}</div>
             )}
           </div>

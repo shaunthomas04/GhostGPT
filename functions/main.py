@@ -54,7 +54,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 
 from ghostgpt.agent import create_agent
-from ghostgpt.bungie_service import BungieService
+from ghostgpt.bungie_service import BungieAPIError, BungieService
 from ghostgpt.config import settings
 from ghostgpt.inventory import SessionContext
 from ghostgpt.manifest import ManifestService
@@ -74,6 +74,19 @@ _checkpointer = MemorySaver()
 # Secrets are surfaced as environment variables, which pydantic-settings reads
 # automatically in ghostgpt.config.Settings.
 _SECRETS = ["OPENAI_API_KEY", "BUNGIE_API_KEY"]
+
+
+def _error(message: str, code: str, status: int) -> https_fn.Response:
+    """A consistent JSON error envelope: {"error": ..., "code": ...}.
+
+    The `code` lets the frontend branch (e.g. auth_expired -> re-login) without
+    string-matching the human-readable message.
+    """
+    return https_fn.Response(
+        json.dumps({"error": message, "code": code}),
+        status=status,
+        mimetype="application/json",
+    )
 
 
 async def _get_manifest() -> ManifestService:
@@ -129,8 +142,13 @@ async def _run_turn(
 
 @https_fn.on_request(
     secrets=_SECRETS,
-    memory=options.MemoryOption.GB_1,
+    # The Destiny manifest (~150 MB, 36k items) is parsed into memory and peaks
+    # over 1 GB, so 2 GB is needed to avoid OOM kills.
+    memory=options.MemoryOption.GB_2,
     timeout_sec=300,
+    # Cap fan-out so a burst (or abuse) can't spin up unbounded instances and
+    # run up OpenAI/compute spend.
+    max_instances=3,
 )
 def chat(req: https_fn.Request) -> https_fn.Response:
     """Single conversational turn with the GhostGPT agent.
@@ -139,7 +157,7 @@ def chat(req: https_fn.Request) -> https_fn.Response:
     docstring). Returns ``{"reply": ..., "tool_calls": [...]}``.
     """
     if req.method != "POST":
-        return https_fn.Response("Use POST.", status=405)
+        return _error("Use POST.", "method", 405)
 
     body = req.get_json(silent=True) or {}
     message = body.get("message")
@@ -158,9 +176,7 @@ def chat(req: https_fn.Request) -> https_fn.Response:
         if value in (None, "")
     ]
     if missing:
-        return https_fn.Response(
-            f"Missing required field(s): {', '.join(missing)}", status=400
-        )
+        return _error(f"Missing required field(s): {', '.join(missing)}.", "bad_request", 400)
 
     thread_id = body.get("thread_id") or "stateless"
 
@@ -174,9 +190,25 @@ def chat(req: https_fn.Request) -> https_fn.Response:
                 membership_id=str(membership_id),
             )
         )
-    except Exception as exc:  # surface a clean error rather than a 500 stack trace
-        return https_fn.Response(
-            f"Agent error: {exc or type(exc).__name__}", status=502
+    except BungieAPIError as exc:
+        # An expired/invalid Bungie token surfaces as a 401/403 — tell the client
+        # to re-authenticate rather than showing a cryptic upstream error.
+        if exc.status in (401, 403):
+            return _error(
+                "Your Bungie session expired — reconnect to keep going, Guardian.",
+                "auth_expired",
+                401,
+            )
+        if exc.is_throttled:
+            return _error(
+                "Bungie is rate-limiting us. Give it a few seconds and try again.",
+                "rate_limited",
+                503,
+            )
+        return _error(f"Bungie ran into a problem: {exc}", "bungie", 502)
+    except Exception as exc:  # any other failure: clean message, never a raw 500
+        return _error(
+            f"Something glitched on my end: {exc or type(exc).__name__}", "agent", 502
         )
 
     return https_fn.Response(

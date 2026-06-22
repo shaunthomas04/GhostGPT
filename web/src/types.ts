@@ -15,4 +15,6 @@ export interface ChatMessage {
   role: "user" | "ghost";
   text: string;
   tools?: string[];
+  error?: boolean;
+  retry?: string;
 }
