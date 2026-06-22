@@ -17,4 +17,191 @@ export interface ChatMessage {
   tools?: string[];
   error?: boolean;
   retry?: string;
+  /** Structured activity-lookup payload(s) parsed from `reply`, when present. */
+  lookups?: LookupPayload[];
 }
+
+// ── Activity-lookup payloads ──────────────────────────────────────────────────
+// Mirrors ghostgpt/scouting_schemas.py. The agent returns one of these (or a JSON
+// array of them) as its reply for a player-scouting lookup; the UI renders a
+// component per `kind`. Every payload carries `ok` and a human-readable `summary`.
+
+export type FullClearStatus = "verified" | "checkpoint_only" | "unchecked";
+
+export interface ScoutParticipant {
+  position: number;
+  bungie_name: string;
+  character_class: string;
+  membership_id: string;
+  membership_type: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  completed: boolean;
+}
+
+export interface ClearEntry {
+  name: string;
+  clears: number;
+  fastest_seconds: number | null;
+  fastest_display: string | null;
+  full_clear: FullClearStatus;
+}
+
+export interface RankingEntry {
+  rank: number;
+  bungie_name: string;
+  rating: string;
+  raid_clears: number;
+  dungeon_clears: number;
+  total_activities: number;
+}
+
+export interface NightfallScore {
+  strike: string;
+  score: number;
+}
+
+interface LookupBase {
+  ok: boolean;
+  summary: string;
+}
+
+export interface ScoutResponse extends LookupBase {
+  kind: "scout";
+  activity_id: string;
+  activity_name: string;
+  mode_label: string;
+  period: string;
+  from_fireteam_request: boolean;
+  participants: ScoutParticipant[];
+}
+
+export interface PlayerAnalysisResponse extends LookupBase {
+  kind: "player_analysis";
+  bungie_name: string;
+  rating: string;
+  raid_clears: number;
+  dungeon_clears: number;
+  total_activities: number;
+  pvp_kd: number | null;
+  activity: string | null;
+  activity_clears: number | null;
+}
+
+export interface PlayerRankingResponse extends LookupBase {
+  kind: "player_ranking";
+  activity_name: string;
+  entries: RankingEntry[];
+}
+
+export interface ClearReportResponse extends LookupBase {
+  kind: "raid_report" | "dungeon_report";
+  activity_kind: "raid" | "dungeon";
+  bungie_name: string;
+  total_clears: number;
+  verified: boolean;
+  entries: ClearEntry[];
+}
+
+export interface TrialsResponse extends LookupBase {
+  kind: "trials_report";
+  bungie_name: string;
+  matches: number;
+  wins: number;
+  win_rate: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  kd: number;
+  rating: string;
+  flawless: number | null;
+}
+
+export interface CrucibleResponse extends LookupBase {
+  kind: "crucible_report";
+  bungie_name: string;
+  matches: number;
+  wins: number;
+  win_rate: number;
+  kd: number;
+  kda: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  guardian_kills: number;
+  opponents_defeated: number | null;
+}
+
+export interface PvPModeResponse extends LookupBase {
+  kind: "competitive_report" | "iron_banner_report";
+  bungie_name: string;
+  matches: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  kd: number;
+  kda: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+}
+
+export interface GambitResponse extends LookupBase {
+  kind: "gambit_report";
+  bungie_name: string;
+  matches: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  invasion_kills: number;
+  mob_kills: number;
+  deaths: number;
+  assists: number;
+  motes_deposited: number;
+  motes_denied: number;
+  primeval_damage: number;
+  invasions: number;
+  blockers_sent: number;
+}
+
+export interface NightfallResponse extends LookupBase {
+  kind: "nightfall_report";
+  bungie_name: string;
+  gm_clears: number;
+  top_entries: ClearEntry[];
+  best_scores: NightfallScore[];
+}
+
+export interface ActivityResponse extends LookupBase {
+  kind: "activity_report";
+  bungie_name: string;
+  activity: string;
+  activity_kind: "raid" | "dungeon";
+  clears: number;
+  fastest_seconds: number | null;
+  fastest_display: string | null;
+  full_clear: FullClearStatus;
+}
+
+export interface LookupNotice extends LookupBase {
+  kind: "notice";
+  ok: false;
+  tool: string;
+  status: string;
+}
+
+export type LookupPayload =
+  | ScoutResponse
+  | PlayerAnalysisResponse
+  | PlayerRankingResponse
+  | ClearReportResponse
+  | TrialsResponse
+  | CrucibleResponse
+  | PvPModeResponse
+  | GambitResponse
+  | NightfallResponse
+  | ActivityResponse
+  | LookupNotice;
+
+export type LookupKind = LookupPayload["kind"];

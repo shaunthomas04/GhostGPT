@@ -347,6 +347,227 @@ button {
   filter: brightness(1.06);
 }
 
+/* ── Activity-lookup cards ────────────────────────────────────── */
+.lookup {
+  max-width: 92%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  border-bottom-left-radius: 5px;
+  overflow: hidden;
+}
+
+.lookup-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 15px 9px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lookup-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  word-break: break-word;
+}
+
+.lookup-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.lookup-body {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lookup-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.badge {
+  align-self: flex-start;
+  background: rgba(111, 211, 196, 0.12);
+  border: 1px solid rgba(111, 211, 196, 0.3);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 9px;
+}
+
+.stat {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+
+.stat .v {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat .k {
+  margin-top: 1px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* clear lists (raid / dungeon / nightfall) */
+.clear-list,
+.scores {
+  display: flex;
+  flex-direction: column;
+}
+
+.scores-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.clear-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.clear-row:first-child {
+  border-top: none;
+}
+
+.clear-name {
+  word-break: break-word;
+}
+
+.clear-meta {
+  flex: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clear-meta b {
+  color: var(--text);
+}
+
+.clear-detail {
+  margin-left: 8px;
+  font-style: normal;
+  color: var(--accent);
+}
+
+/* roster (scout) */
+.roster {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.roster li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.roster li:first-child {
+  border-top: none;
+}
+
+.roster-name {
+  word-break: break-word;
+}
+
+.roster-class {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* ranking (rank_players) */
+.ranking {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ranking li {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.ranking li:first-child {
+  border-top: none;
+}
+
+.rank-num {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.rank-name {
+  word-break: break-word;
+}
+
+.rank-rating {
+  grid-column: 3;
+  grid-row: 1;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.rank-clears {
+  grid-column: 2 / 4;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* notice (no-data / error) */
+.lookup-notice {
+  max-width: 82%;
+  padding: 11px 15px;
+  border-radius: var(--radius);
+  border-bottom-left-radius: 5px;
+  background: var(--panel);
+  border: 1px solid rgba(214, 122, 95, 0.3);
+  color: #e0a594;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @keyframes rise {
   from {
     opacity: 0;

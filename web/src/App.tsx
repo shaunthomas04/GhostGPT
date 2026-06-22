@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, sendMessage } from "./api";
 import { clearAuth, connectBungie, getAuth } from "./auth";
+import LookupCard from "./LookupCard";
+import { parseLookups } from "./lookups";
 import type { BungieAuth, ChatMessage } from "./types";
 
 function threadId(): string {
@@ -48,9 +50,18 @@ export default function App() {
 
     try {
       const res = await sendMessage(trimmed, thread.current);
+      const lookups = parseLookups(res.reply) ?? undefined;
       setMessages((m) => [
         ...m,
-        { id: crypto.randomUUID(), role: "ghost", text: res.reply, tools: res.tool_calls },
+        {
+          id: crypto.randomUUID(),
+          role: "ghost",
+          // Keep the prose as a fallback (and for screen readers): for a lookup it's
+          // the payload's `summary`, joined when several lookups came back.
+          text: lookups ? lookups.map((l) => l.summary).join("\n\n") : res.reply,
+          tools: res.tool_calls,
+          lookups,
+        },
       ]);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
@@ -118,7 +129,11 @@ export default function App() {
 
         {messages.map((m) => (
           <div key={m.id} className={`row ${m.role}`}>
-            <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>
+            {m.lookups && m.lookups.length > 0 ? (
+              m.lookups.map((lk, i) => <LookupCard key={i} data={lk} />)
+            ) : (
+              <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>
+            )}
             {m.error && m.retry && (
               <button className="retry" onClick={() => send(m.retry!)} disabled={busy}>
                 ↻ Try again
