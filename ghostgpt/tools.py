@@ -1,7 +1,12 @@
 """LangChain tools available to the GhostGPT agent.
 
 Tools close over a SessionContext holding the live BungieService, the manifest,
-and the per-session item index. Every tool returns a plain string for the LLM.
+and the per-session item index. Inventory/transfer tools return a plain string for
+the LLM. The activity-lookup (player-scouting) tools instead return a JSON string —
+a `ghostgpt.scouting_schemas` model carrying structured fields plus a `summary`
+(the natural-language text). The agent surfaces that JSON to the caller verbatim
+(see `ghostgpt.agent`), so the UI can render raid / PvP / Nightfall / etc. components
+from a typed contract instead of parsing prose.
 
 "Remove" means transfer to the vault — Bungie's API cannot dismantle or delete
 items. Equipped items cannot be transferred at all, so they are always skipped.
@@ -35,6 +40,25 @@ from ghostgpt.inventory import (
     refresh_profile,
 )
 from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
+from ghostgpt.scouting_schemas import (
+    ActivityResponse,
+    ClearEntry,
+    ClearReportResponse,
+    CrucibleResponse,
+    FullClearStatus,
+    GambitResponse,
+    LookupNotice,
+    NightfallResponse,
+    NightfallScore,
+    NoticeStatus,
+    PlayerAnalysisResponse,
+    PlayerRankingResponse,
+    PvPModeResponse,
+    RankingEntry,
+    ScoutParticipant,
+    ScoutResponse,
+    TrialsResponse,
+)
 from ghostgpt.scouting import (
     COMPETITIVE_MODE,
     GAMBIT_MODE,
@@ -342,11 +366,9 @@ def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | N
     return by_handle[best[0]] if best else None
 
 
-async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> ScoutedActivity | None:
-    """Find the user's most recent (optionally mode-filtered) activity, read its
-    roster, and cache it on the session. Returns the roster, or None if no character
-    or activity was found. Shared by the scout_players tool, startup preloading, and
-    on-demand resolution."""
+async def _fetch_roster(ctx: SessionContext, activity_type: str) -> ScoutedActivity | None:
+    """Fetch and parse the most recent (optionally mode-filtered) activity's roster.
+    Pure read — does NOT mutate session state. None if no character or activity found."""
     if not ctx.characters:
         await refresh_profile(ctx)
     if not ctx.characters:
@@ -372,7 +394,24 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     pgcr = await ctx.service.get_post_game_carnage_report(activity_id)
     roster = parse_pgcr(pgcr, activity_id, label, ctx.manifest)
     roster.from_fireteam_request = is_fireteam_request(activity_type)
+    return roster
+
+
+async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> ScoutedActivity | None:
+    """Scout the user's most recent (optionally mode-filtered) activity and cache the
+    roster as the one in focus. Returns the roster, or None if no character or activity
+    was found. Shared by the scout_players tool, startup preloading, and on-demand
+    resolution."""
+    roster = await _fetch_roster(ctx, activity_type)
+    if roster is None:
+        return None
     ctx.last_scout = roster
+    # A mode-0 scout (empty/"fireteam"/unrecognized activity_type) is the most recent
+    # activity of ANY kind — i.e. the actual fireteam. Remember it separately so a
+    # later mode-specific scout (e.g. "raid") doesn't drop teammates we can resolve by
+    # name. resolve_mode maps exactly these cases to mode 0.
+    if resolve_mode(activity_type)[0] == 0:
+        ctx.fireteam = roster
     ctx.player_analyses = {}  # new roster → discard stale per-player caches
     ctx.raid_reports = {}
     ctx.dungeon_reports = {}
@@ -386,6 +425,17 @@ async def _perform_scout(ctx: SessionContext, activity_type: str = "") -> Scoute
     return roster
 
 
+async def _ensure_fireteam(ctx: SessionContext) -> None:
+    """Populate ctx.fireteam (the most-recent-activity roster) WITHOUT disturbing the
+    roster currently in focus or its caches. No-op if already loaded. Used so a
+    teammate's name still resolves after a mode-specific scout replaced last_scout."""
+    if ctx.fireteam is not None:
+        return
+    roster = await _fetch_roster(ctx, "")
+    if roster is not None:
+        ctx.fireteam = roster
+
+
 async def preload_fireteam(ctx: SessionContext) -> ScoutedActivity | None:
     """Best-effort: load the most recent activity's roster into session memory at
     startup, so the user can immediately ask about teammates by name. Never raises."""
@@ -396,20 +446,33 @@ async def preload_fireteam(ctx: SessionContext) -> ScoutedActivity | None:
 
 
 async def _resolve_player(ctx: SessionContext, query: str) -> Participant | None:
-    """Resolve a player to scout. Order (per the desired pipeline): check the recent
-    fireteam first — scouting the most recent activity if we don't have a roster yet
-    and the query is a plain name — then, for a full Bungie name ("Guardian#1234"),
-    look them up directly through the Bungie API."""
-    if ctx.last_scout is None and query.strip() and parse_bungie_name(query) is None:
-        await _perform_scout(ctx, "")  # pull the recent fireteam to match against
-    if ctx.last_scout is not None:
-        roster_match = _resolve_participant(ctx.last_scout, query)
-        if roster_match is not None:
-            return roster_match
-    parsed = parse_bungie_name(query)
-    if parsed is None:
+    """Resolve a player to scout, in the order the user expects:
+    1. fuzzy-match against the roster currently in focus (`last_scout`);
+    2. fuzzy-match against the stable fireteam roster (the people they're playing
+       with) — so a teammate still resolves even after a mode-specific scout
+       (e.g. "raid") replaced `last_scout` with a roster that doesn't include them;
+    3. only then, for a full Bungie name ("Guardian#1234"), look them up directly
+       through the Bungie API.
+    Both rosters are scouted on demand if we don't have them yet and the query is a
+    plain name."""
+    is_bungie_name = parse_bungie_name(query) is not None
+
+    # Make sure we have something to match a plain name against.
+    if query.strip() and not is_bungie_name:
+        if ctx.last_scout is None:
+            await _perform_scout(ctx, "")  # also populates ctx.fireteam (mode 0)
+        elif ctx.fireteam is None:
+            await _ensure_fireteam(ctx)  # focused roster exists, but no fireteam yet
+
+    for roster in (ctx.last_scout, ctx.fireteam):
+        if roster is not None:
+            match = _resolve_participant(roster, query)
+            if match is not None:
+                return match
+
+    if not is_bungie_name:
         return None
-    name, code = parsed
+    name, code = parse_bungie_name(query)  # type: ignore[misc]
     try:
         results = await ctx.service.search_player_by_bungie_name(name, code)
     except BungieAPIError:
@@ -418,23 +481,39 @@ async def _resolve_player(ctx: SessionContext, query: str) -> Participant | None
     return participant_from_membership(member) if member is not None else None
 
 
-def _unresolved_player_message(ctx: SessionContext, query: str) -> str:
-    """Explain why a player couldn't be resolved, tailored to what was attempted."""
+def _notice(tool: str, status: NoticeStatus, summary: str) -> str:
+    """A LookupNotice as JSON — the structured "no successful report" payload an
+    activity-lookup tool returns (private account, no data, unresolved, ...)."""
+    return LookupNotice(tool=tool, status=status, summary=summary).model_dump_json()
+
+
+def _unresolved_notice(ctx: SessionContext, query: str, tool: str) -> str:
+    """A LookupNotice explaining why a player couldn't be resolved, tailored to
+    what was attempted (bad Bungie name, roster mismatch, or no roster yet). The
+    roster it cites is the fireteam if we have one, else whatever is in focus."""
     if parse_bungie_name(query) is not None:
-        return (
+        return _notice(tool, "player_unresolved", (
             f"I couldn't find a Guardian named '{query.strip()}'. "
             "Double-check the name and the #1234 code."
-        )
-    if ctx.last_scout is not None and ctx.last_scout.participants:
-        names = ", ".join(p.bungie_name for p in ctx.last_scout.participants)
-        return (
+        ))
+    roster = ctx.fireteam or ctx.last_scout
+    if roster is not None and roster.participants:
+        names = ", ".join(p.bungie_name for p in roster.participants)
+        return _notice(tool, "player_unresolved", (
             f"I couldn't match '{query}' to anyone in the roster ({names}). "
             "Give me their full Bungie name (Guardian#1234) and I'll look them up."
-        )
-    return (
+        ))
+    return _notice(tool, "needs_scout", (
         "Scout a roster first (ask who was in your last activity), or give me a "
         "full Bungie name like Guardian#1234."
-    )
+    ))
+
+
+def _private_notice(participant: Participant, tool: str) -> str:
+    """A LookupNotice for a resolved-but-private player (Bungie hides their stats)."""
+    return _notice(tool, "private_account", (
+        f"{participant.bungie_name} is on a private account — Bungie won't share their stats."
+    ))
 
 
 # Community shorthand → the activity's full name, checked before fuzzy matching
@@ -490,6 +569,24 @@ def _fmt_duration(seconds: int) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
+
+
+def _full_clear_status(stat: Any) -> FullClearStatus:
+    """Map a scouting.ClearStat's verification state to the schema's enum."""
+    if stat.fastest_seconds:
+        return "verified"
+    return "checkpoint_only" if stat.full_clears_checked else "unchecked"
+
+
+def _clear_entry(stat: Any) -> ClearEntry:
+    """Build a schema ClearEntry from a scouting.ClearStat (raid/dungeon record)."""
+    return ClearEntry(
+        name=stat.name,
+        clears=stat.clears,
+        fastest_seconds=stat.fastest_seconds,
+        fastest_display=_fmt_duration(stat.fastest_seconds) if stat.fastest_seconds else None,
+        full_clear=_full_clear_status(stat),
+    )
 
 
 async def _player_aggregates(ctx: SessionContext, participant: Participant) -> list[dict[str, Any]]:
@@ -812,16 +909,18 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ctx.player_analyses[participant.membership_id] = exp
         return exp
 
-    async def _clear_report_text(participant: Participant, kind: str) -> str:
-        """Render a raid.report-style breakdown for one activity kind (raid or
-        dungeon), verifying fastest full clears on demand."""
+    async def _clear_report_response(participant: Participant, kind: str) -> str:
+        """A raid.report-style breakdown for one activity kind (raid or dungeon) as
+        a ClearReportResponse JSON, verifying fastest full clears on demand. Returns
+        a LookupNotice JSON when the player has no public clears."""
         mode, label = _CLEAR_KINDS[kind]
+        tool = f"{kind}_report"
         report = await _clear_report_for(participant, kind)
         if not report.entries:
-            return (
+            return _notice(tool, "no_record", (
                 f"{participant.bungie_name} has no public {label.lower()} clears "
                 f"(none completed, or their profile is private)."
-            )
+            ))
         if not report.verified:
             char_ids = await _player_character_ids(ctx, participant)
             await _verify_fastest_clears(ctx, participant, report, char_ids, _groups(kind), mode)
@@ -839,7 +938,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             else:
                 detail = ""
             lines.append(f"  - {e.name}: {e.clears} clears{detail}")
-        return "\n".join(lines)
+        return ClearReportResponse(
+            kind="raid_report" if kind == "raid" else "dungeon_report",
+            activity_kind="raid" if kind == "raid" else "dungeon",
+            bungie_name=participant.bungie_name,
+            total_clears=report.total_clears,
+            verified=report.verified,
+            entries=[_clear_entry(e) for e in report.entries],
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def get_characters() -> str:
@@ -1183,16 +1290,19 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         roster = await _perform_scout(ctx, activity_type)
         if roster is None:
             if not ctx.characters:
-                return "I can't find any characters on this account."
+                return _notice("scout_players", "no_characters",
+                               "I can't find any characters on this account.")
             mode, label = resolve_mode(activity_type)
             what = "activities" if mode == 0 else f"{label} activities"
-            return f"I couldn't find any recent {what} in your history."
+            return _notice("scout_players", "no_activity",
+                           f"I couldn't find any recent {what} in your history.")
         if not roster.participants:
-            return "I pulled the activity but couldn't read any players from it."
+            return _notice("scout_players", "empty_roster",
+                           "I pulled the activity but couldn't read any players from it.")
 
-        fireteam = roster.from_fireteam_request
+        from_fireteam = roster.from_fireteam_request
         lines: list[str] = []
-        if fireteam:
+        if from_fireteam:
             lines.append(
                 "I can't access your live fireteam — Bungie's API doesn't expose it. "
                 f"Here are the players from your most recent {roster.activity_name}:"
@@ -1203,7 +1313,28 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             klass = f" — {p.character_class}" if p.character_class else ""
             lines.append(f"  {i}. {p.bungie_name}{klass}")
         lines.append('Ask me to analyze any of them (e.g. "analyze the second player").')
-        return "\n".join(lines)
+        return ScoutResponse(
+            activity_id=roster.activity_id,
+            activity_name=roster.activity_name,
+            mode_label=roster.mode_label,
+            period=roster.period,
+            from_fireteam_request=from_fireteam,
+            participants=[
+                ScoutParticipant(
+                    position=i,
+                    bungie_name=p.bungie_name,
+                    character_class=p.character_class,
+                    membership_id=p.membership_id,
+                    membership_type=p.membership_type,
+                    kills=p.kills,
+                    deaths=p.deaths,
+                    assists=p.assists,
+                    completed=p.completed,
+                )
+                for i, p in enumerate(roster.participants, 1)
+            ],
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def analyze_player(player: str = "", activity: str = "") -> str:
@@ -1216,9 +1347,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         looked up directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "analyze_player")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "analyze_player")
 
         exp = await _experience_for(p)
         lines = [
@@ -1229,13 +1360,26 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ]
         if exp.pvp_kd is not None:
             lines.append(f"  PvP K/D: {exp.pvp_kd}")
+        activity_name: str | None = None
+        activity_clears: int | None = None
         if activity.strip():
-            count = await _specific_activity_clears(ctx, p, activity)
-            if count is None:
+            activity_name = activity
+            activity_clears = await _specific_activity_clears(ctx, p, activity)
+            if activity_clears is None:
                 lines.append(f"  {activity}: couldn't read (unknown activity or private profile).")
             else:
-                lines.append(f"  {activity} clears: {count}")
-        return "\n".join(lines)
+                lines.append(f"  {activity} clears: {activity_clears}")
+        return PlayerAnalysisResponse(
+            bungie_name=exp.bungie_name,
+            rating=exp.rating,
+            raid_clears=exp.raid_clears,
+            dungeon_clears=exp.dungeon_clears,
+            total_activities=exp.total_activities,
+            pvp_kd=exp.pvp_kd,
+            activity=activity_name,
+            activity_clears=activity_clears,
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def rank_players() -> str:
@@ -1244,22 +1388,37 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         the most experienced raider?", "rank everyone from my last raid", "who has
         the most clears?". Run scout_players first."""
         if ctx.last_scout is None or not ctx.last_scout.participants:
-            return "Scout a roster first — ask who was in your last raid or activity."
+            return _notice("rank_players", "needs_scout",
+                           "Scout a roster first — ask who was in your last raid or activity.")
         ranked: list[PlayerExperience] = []
         for p in ctx.last_scout.participants:
             if not p.membership_id:
                 continue  # private account — no public stats to rank
             ranked.append(await _experience_for(p))
         if not ranked:
-            return "Nobody in that roster has public stats to rank."
+            return _notice("rank_players", "no_record",
+                           "Nobody in that roster has public stats to rank.")
         ranked.sort(
             key=lambda e: (e.raid_clears, e.dungeon_clears, e.total_activities),
             reverse=True,
         )
         lines = [f"Experience ranking — most recent {ctx.last_scout.activity_name}:"]
+        entries: list[RankingEntry] = []
         for i, e in enumerate(ranked, 1):
             lines.append(f"  {i}. {e.bungie_name} — {e.rating} ({e.raid_clears} raid clears)")
-        return "\n".join(lines)
+            entries.append(RankingEntry(
+                rank=i,
+                bungie_name=e.bungie_name,
+                rating=e.rating,
+                raid_clears=e.raid_clears,
+                dungeon_clears=e.dungeon_clears,
+                total_activities=e.total_activities,
+            ))
+        return PlayerRankingResponse(
+            activity_name=ctx.last_scout.activity_name,
+            entries=entries,
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def raid_report(player: str = "") -> str:
@@ -1274,10 +1433,10 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "raid_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
-        return await _clear_report_text(p, "raid")
+            return _private_notice(p, "raid_report")
+        return await _clear_report_response(p, "raid")
 
     @tool
     async def dungeon_report(player: str = "") -> str:
@@ -1292,10 +1451,10 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "dungeon_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
-        return await _clear_report_text(p, "dungeon")
+            return _private_notice(p, "dungeon_report")
+        return await _clear_report_response(p, "dungeon")
 
     @tool
     async def trials_report(player: str = "") -> str:
@@ -1308,15 +1467,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         looked up directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "trials_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "trials_report")
         report = await _trials_report_for(p)
         if report.matches == 0:
-            return (
+            return _notice("trials_report", "no_record", (
                 f"{p.bungie_name} has no Trials of Osiris matches on record "
                 "(never played, or their profile is private)."
-            )
+            ))
         lines = [
             f"{p.bungie_name} — Trials of Osiris",
             f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
@@ -1326,7 +1485,19 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         if report.flawless is not None:
             lines.append(f"  Flawless runs (all-time): {report.flawless}")
         lines.append(f"  Rating: {report.rating}")
-        return "\n".join(lines)
+        return TrialsResponse(
+            bungie_name=report.bungie_name,
+            matches=report.matches,
+            wins=report.wins,
+            win_rate=report.win_rate,
+            kills=report.kills,
+            deaths=report.deaths,
+            assists=report.assists,
+            kd=report.kd,
+            rating=report.rating,
+            flawless=report.flawless,
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def crucible_report(player: str = "") -> str:
@@ -1341,28 +1512,42 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "crucible_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "crucible_report")
         report = await _crucible_report_for(p)
         if report.matches == 0:
-            return (
+            return _notice("crucible_report", "no_record", (
                 f"{p.bungie_name} has no Crucible matches on record "
                 "(never played PvP, or their profile is private)."
-            )
+            ))
         # Headline kill count is the career "Guardians defeated" metric (kills +
         # assists, all Crucible — the number players see on stat trackers), falling
         # back to final-blow kills only when a player's metrics are private. K/D stays
         # the standard final-blows ratio (Bungie's killsDeathsRatio), independent of
         # the kill count shown.
         kills = report.opponents_defeated if report.opponents_defeated is not None else report.kills
-        return "\n".join([
+        summary = "\n".join([
             f"{p.bungie_name} — Crucible (all PvP)",
             f"  Guardian kills: {kills}",
             f"  K/D: {report.kd}",
             f"  Matches: {report.matches} (won {report.wins}, {round(report.win_rate * 100)}% win rate)",
             f"  Assists: {report.assists}",
         ])
+        return CrucibleResponse(
+            bungie_name=report.bungie_name,
+            matches=report.matches,
+            wins=report.wins,
+            win_rate=report.win_rate,
+            kd=report.kd,
+            kda=report.kda,
+            kills=report.kills,
+            deaths=report.deaths,
+            assists=report.assists,
+            guardian_kills=kills,
+            opponents_defeated=report.opponents_defeated,
+            summary=summary,
+        ).model_dump_json()
 
     @tool
     async def competitive_report(player: str = "") -> str:
@@ -1377,22 +1562,36 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "competitive_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "competitive_report")
         report = await _competitive_report_for(p)
         if report.matches == 0:
-            return (
+            return _notice("competitive_report", "no_record", (
                 f"{p.bungie_name} has no Competitive matches on record "
                 "(never played ranked, or their profile is private)."
-            )
+            ))
         losses = report.matches - report.wins
-        return "\n".join([
+        summary = "\n".join([
             f"{p.bungie_name} — Competitive (ranked, lifetime)",
             f"  Matches: {report.matches} (W/L {report.wins}-{losses}, {round(report.win_rate * 100)}% win rate)",
             f"  K/D: {report.kd}   KAD: {report.kda}",
             f"  Kills: {report.kills}   Deaths: {report.deaths}   Assists: {report.assists}",
         ])
+        return PvPModeResponse(
+            kind="competitive_report",
+            bungie_name=report.bungie_name,
+            matches=report.matches,
+            wins=report.wins,
+            losses=losses,
+            win_rate=report.win_rate,
+            kd=report.kd,
+            kda=report.kda,
+            kills=report.kills,
+            deaths=report.deaths,
+            assists=report.assists,
+            summary=summary,
+        ).model_dump_json()
 
     @tool
     async def iron_banner_report(player: str = "") -> str:
@@ -1406,22 +1605,36 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "iron_banner_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "iron_banner_report")
         report = await _iron_banner_report_for(p)
         if report.matches == 0:
-            return (
+            return _notice("iron_banner_report", "no_record", (
                 f"{p.bungie_name} has no Iron Banner matches on record "
                 "(never played Iron Banner, or their profile is private)."
-            )
+            ))
         losses = report.matches - report.wins
-        return "\n".join([
+        summary = "\n".join([
             f"{p.bungie_name} — Iron Banner (lifetime)",
             f"  Matches: {report.matches} (W/L {report.wins}-{losses}, {round(report.win_rate * 100)}% win rate)",
             f"  K/D: {report.kd}   KAD: {report.kda}",
             f"  Kills: {report.kills}   Deaths: {report.deaths}   Assists: {report.assists}",
         ])
+        return PvPModeResponse(
+            kind="iron_banner_report",
+            bungie_name=report.bungie_name,
+            matches=report.matches,
+            wins=report.wins,
+            losses=losses,
+            win_rate=report.win_rate,
+            kd=report.kd,
+            kda=report.kda,
+            kills=report.kills,
+            deaths=report.deaths,
+            assists=report.assists,
+            summary=summary,
+        ).model_dump_json()
 
     @tool
     async def gambit_report(player: str = "") -> str:
@@ -1436,15 +1649,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         is looked up directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "gambit_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "gambit_report")
         report = await _gambit_report_for(p)
         if report.matches == 0:
-            return (
+            return _notice("gambit_report", "no_record", (
                 f"{p.bungie_name} has no Gambit matches on record "
                 "(never played Gambit, or their profile is private)."
-            )
+            ))
         losses = report.matches - report.wins
         lines = [
             f"{p.bungie_name} — Gambit (lifetime)",
@@ -1458,7 +1671,23 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         # players who clearly invaded) — only show them when Bungie has the data.
         if report.invasions or report.blockers_sent:
             lines.append(f"  Invasions: {report.invasions}   Blockers sent: {report.blockers_sent}")
-        return "\n".join(lines)
+        return GambitResponse(
+            bungie_name=report.bungie_name,
+            matches=report.matches,
+            wins=report.wins,
+            losses=losses,
+            win_rate=report.win_rate,
+            invasion_kills=report.invasion_kills,
+            mob_kills=report.mob_kills,
+            deaths=report.deaths,
+            assists=report.assists,
+            motes_deposited=report.motes_deposited,
+            motes_denied=report.motes_denied,
+            primeval_damage=report.primeval_damage,
+            invasions=report.invasions,
+            blockers_sent=report.blockers_sent,
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def nightfall_report(player: str = "") -> str:
@@ -1472,15 +1701,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "nightfall_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "nightfall_report")
         report = await _nightfall_report_for(p)
         if report.gm_clears == 0 and not report.best_scores:
-            return (
+            return _notice("nightfall_report", "no_record", (
                 f"{p.bungie_name} has no Grandmaster clears or Nightfall scores on record "
                 "(never played them, or their profile is private)."
-            )
+            ))
         lines = [
             f"{p.bungie_name} — Grandmaster Nightfalls & Conquests (lifetime)",
             f"  Grandmaster clears: {report.gm_clears}",
@@ -1491,7 +1720,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         if report.best_scores:
             scores = " · ".join(f"{strike} {score:,}" for strike, score in report.best_scores[:3])
             lines.append(f"  Best Nightfall scores (legacy, pre–Edge of Fate): {scores}")
-        return "\n".join(lines)
+        return NightfallResponse(
+            bungie_name=report.bungie_name,
+            gm_clears=report.gm_clears,
+            top_entries=[_clear_entry(e) for e in report.gm_entries],
+            best_scores=[
+                NightfallScore(strike=strike, score=score) for strike, score in report.best_scores
+            ],
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     @tool
     async def activity_report(player: str = "", activity: str = "") -> str:
@@ -1505,20 +1742,23 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         player's WHOLE raid or dungeon history, use raid_report / dungeon_report."""
         p = await _resolve_player(ctx, player)
         if p is None:
-            return _unresolved_player_message(ctx, player)
+            return _unresolved_notice(ctx, player, "activity_report")
         if not p.membership_id:
-            return f"{p.bungie_name} is on a private account — Bungie won't share their stats."
+            return _private_notice(p, "activity_report")
         if not activity.strip():
-            return "Which raid or dungeon? Name one — e.g. \"Salvation's Edge\" or \"Prophecy\"."
+            return _notice("activity_report", "needs_activity_arg",
+                           "Which raid or dungeon? Name one — e.g. \"Salvation's Edge\" or \"Prophecy\".")
         match = _resolve_activity_family(ctx, activity)
         if match is None:
-            return f"I don't recognize a raid or dungeon called '{activity}'."
+            return _notice("activity_report", "unknown_activity",
+                           f"I don't recognize a raid or dungeon called '{activity}'.")
         family, kind = match
 
         report = await _clear_report_for(p, kind)
         entry = next((e for e in report.entries if e.name == family), None)
         if entry is None:
-            return f"{p.bungie_name} has no {family} clears on record."
+            return _notice("activity_report", "no_record",
+                           f"{p.bungie_name} has no {family} clears on record.")
         if not entry.full_clears_checked:
             char_ids = await _player_character_ids(ctx, p)
             mode = _CLEAR_KINDS[kind][0]
@@ -1536,7 +1776,16 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             lines.append(f"  Fastest full clear: {_fmt_duration(entry.fastest_seconds)}")
         else:
             lines.append("  Fastest full clear: none — completions were checkpoint-only")
-        return "\n".join(lines)
+        return ActivityResponse(
+            bungie_name=p.bungie_name,
+            activity=family,
+            activity_kind="raid" if kind == "raid" else "dungeon",
+            clears=entry.clears,
+            fastest_seconds=entry.fastest_seconds,
+            fastest_display=_fmt_duration(entry.fastest_seconds) if entry.fastest_seconds else None,
+            full_clear=_full_clear_status(entry),
+            summary="\n".join(lines),
+        ).model_dump_json()
 
     return [
         get_characters,

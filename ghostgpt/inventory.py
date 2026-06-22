@@ -70,7 +70,12 @@ class SessionContext:
     postmaster: list[PostmasterItem] = field(default_factory=list)
     active_character_id: str = ""  # the guardian the user is currently playing
     # Player Scouting state (cached for follow-up questions about the roster).
+    # `last_scout` is whatever roster is currently in focus (it changes whenever the
+    # user scouts a specific mode). `fireteam` is the stable most-recent-activity
+    # roster — the people the user is actually playing with — preserved across
+    # mode-specific scouts so a teammate can always be resolved by name.
     last_scout: ScoutedActivity | None = None
+    fireteam: ScoutedActivity | None = None
     player_analyses: dict[str, PlayerExperience] = field(default_factory=dict)
     raid_reports: dict[str, ClearReport] = field(default_factory=dict)
     dungeon_reports: dict[str, ClearReport] = field(default_factory=dict)

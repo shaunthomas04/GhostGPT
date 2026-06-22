@@ -2,15 +2,29 @@
 
 A minimal conversational tool loop:
 
-    intent → assistant ⇄ tools → END
+    assistant ⇄ tools
+        ├→ END                     (assistant prose is the answer)
+        └→ finalize → END          (an activity lookup ran this turn)
 
-The LLM understands intent and orchestrates; the deterministic tools execute.
-Graph state is a typed Pydantic model.
+The LLM understands intent and orchestrates; the deterministic tools execute. The
+assistant keeps looping through tools until it has a final answer — this is what
+lets a turn chain multiple tools (e.g. scout_players to build a roster, then
+raid_report for a named player). Once the assistant stops calling tools, the turn
+ends one of two ways: if any activity-lookup (player-scouting) tool ran this turn,
+the `finalize` node surfaces its structured JSON (`ghostgpt.scouting_schemas`) to
+the caller verbatim, so the UI can render it; otherwise the assistant's prose is the
+answer. Graph state is a typed Pydantic model.
 """
 
 from typing import Annotated, Any
 
-from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, StateGraph
@@ -19,6 +33,7 @@ from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel, Field
 
 from ghostgpt.config import settings
+from ghostgpt.scouting_schemas import ACTIVITY_LOOKUP_TOOLS
 
 ASSISTANT_PROMPT = """You are Ghost — the AI companion in GhostGPT, a Destiny 2 inventory assistant.
 
@@ -74,6 +89,16 @@ Rules:
   user must equip a replacement if they want an equipped item moved.
 
 PLAYER SCOUTING:
+- The scouting tools below (scout_players, analyze_player, rank_players, the *_report
+  tools, activity_report) are ACTIVITY LOOKUPS. Their result is structured data shown
+  to the user directly (the UI renders it), so you don't need to re-summarize it in
+  prose. What matters is that you END the turn having called the tool that actually
+  ANSWERS the question.
+- For "how good is X at <activity>?", call the matching report tool DIRECTLY with
+  player=X (e.g. raid_report with player="roach"). These tools fuzzy-match the name
+  and auto-scout the recent fireteam themselves, so you do NOT need to call
+  scout_players first. If you do call scout_players, you MUST then follow up with the
+  report tool for the named player — never stop at the roster when a player was named.
 - scout_players pulls the roster from the user's most recent activity and caches
   it. Pass activity_type ("raid", "dungeon", "trials", "pvp", "gambit",
   "iron banner", "nightfall") to scout the most recent of that kind; leave it empty
@@ -150,6 +175,35 @@ class AgentState(BaseModel):
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
 
 
+def _lookup_tool_results_this_turn(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """Every activity-lookup ToolMessage produced since the last user message, in
+    order. We scan the whole turn (not just the last tools step) so a multi-step
+    chain — e.g. scout_players to build the roster, THEN raid_report for a named
+    player — is handled correctly: the lookup that answers the question is whichever
+    report ran, not the intermediate scout."""
+    results: list[ToolMessage] = []
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            results = []  # new user turn → forget earlier turns' lookups
+        elif isinstance(message, ToolMessage) and message.name in ACTIVITY_LOOKUP_TOOLS:
+            results.append(message)
+    return results
+
+
+def _lookup_final_answer(messages: list[AnyMessage]) -> str | None:
+    """The structured JSON to surface verbatim for this turn, or None if no activity
+    lookup ran. scout_players is treated as a roster-building step: when a report-style
+    lookup also ran, the report(s) are the answer and the roster is dropped. Multiple
+    answering lookups (e.g. comparing two players) are wrapped into a JSON array."""
+    results = _lookup_tool_results_this_turn(messages)
+    if not results:
+        return None
+    reports = [m for m in results if m.name != "scout_players"]
+    answering = reports or results
+    payloads = [str(m.content) for m in answering]
+    return payloads[0] if len(payloads) == 1 else "[" + ",".join(payloads) + "]"
+
+
 def create_agent(
     tools: list[Any],
     checkpointer: BaseCheckpointSaver | None = None,
@@ -163,15 +217,30 @@ def create_agent(
         )
         return {"messages": [response]}
 
+    async def finalize_lookup(state: AgentState) -> dict[str, Any]:
+        """Emit the turn's activity-lookup JSON as the final answer, replacing the
+        LLM's narration (CLAUDE.md: deterministic data is the contract)."""
+        payload = _lookup_final_answer(list(state.messages)) or ""
+        return {"messages": [AIMessage(content=payload)]}
+
     def route(state: AgentState) -> str:
+        # Still calling tools → keep looping (this is what lets scout→report chain).
+        # Otherwise the assistant has a final answer: if an activity lookup ran this
+        # turn, surface its JSON; if not, the assistant's prose is the answer.
         last = state.messages[-1]
-        return "tools" if getattr(last, "tool_calls", None) else END
+        if getattr(last, "tool_calls", None):
+            return "tools"
+        return "finalize" if _lookup_final_answer(list(state.messages)) else END
 
     graph = StateGraph(AgentState)
     graph.add_node("assistant", assistant)
     graph.add_node("tools", ToolNode(tools))
+    graph.add_node("finalize", finalize_lookup)
     graph.set_entry_point("assistant")
-    graph.add_conditional_edges("assistant", route, {"tools": "tools", END: END})
+    graph.add_conditional_edges(
+        "assistant", route, {"tools": "tools", "finalize": "finalize", END: END}
+    )
     graph.add_edge("tools", "assistant")
+    graph.add_edge("finalize", END)
 
     return graph.compile(checkpointer=checkpointer)
