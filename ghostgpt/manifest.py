@@ -122,22 +122,43 @@ class ManifestService:
             cache_file.write_text(json.dumps(raw))
 
         names: dict[int, str] = {}
-        raids: dict[str, set[int]] = {}
-        dungeons: dict[str, set[int]] = {}
         grandmasters: dict[str, set[int]] = {}
+        # Group every version of an activity under its family name, remembering whether
+        # ANY version was tagged raid or dungeon. Bungie's manifest mis-tags some
+        # versions of a few activities — Crota's End "Normal"/"Legend" carry the dungeon
+        # mode instead of raid — which would split one activity across both maps and drop
+        # clears earned on the mis-tagged version. So a family's kind is decided once for
+        # all its hashes (below), not per hash.
+        families: dict[str, dict[str, Any]] = {}
         for h, (name, is_raid, is_dungeon) in raw.items():
             activity_hash = int(h)
             names[activity_hash] = name
-            family = _clean_activity_family_name(name)
-            if is_raid:
-                raids.setdefault(family, set()).add(activity_hash)
-            if is_dungeon:
-                dungeons.setdefault(family, set()).add(activity_hash)
-            # Grandmaster endgame: legacy GM Nightfalls AND the current GM Conquests
-            # that replaced them in The Edge of Fate (both carry "Grandmaster"). Detected
-            # by name, so the live manifest keeps this current as content rotates.
+            # Grandmaster endgame: legacy GM Nightfalls AND the current GM Conquests that
+            # replaced them in The Edge of Fate (both carry "Grandmaster"). Detected by
+            # name, so the live manifest keeps this current as content rotates.
             if _is_grandmaster_nightfall(name):
                 grandmasters.setdefault(_clean_gm_name(name), set()).add(activity_hash)
+            if not (is_raid or is_dungeon):
+                continue
+            family = _clean_activity_family_name(name)
+            fam = families.setdefault(
+                family, {"hashes": set(), "raid": False, "dungeon": False}
+            )
+            fam["hashes"].add(activity_hash)
+            if is_raid:
+                fam["raid"] = True
+            if is_dungeon:
+                fam["dungeon"] = True
+
+        # Resolve each family to a single kind: any raid tag wins (mode 4 is never set on
+        # a real dungeon), so every version of a mis-tagged raid is counted as a raid.
+        raids: dict[str, set[int]] = {}
+        dungeons: dict[str, set[int]] = {}
+        for family, fam in families.items():
+            if fam["raid"]:
+                raids[family] = fam["hashes"]
+            elif fam["dungeon"]:
+                dungeons[family] = fam["hashes"]
         return names, raids, dungeons, grandmasters
 
     @staticmethod

@@ -8,6 +8,9 @@ export interface BungieAuth {
 export interface ChatResponse {
   reply: string;
   tool_calls: string[];
+  /** Structured activity-lookup payload(s) the UI renders as cards. The backend
+   * sends these on their own channel; `reply` is Ghost's natural-language take. */
+  lookups?: LookupPayload[];
 }
 
 export interface ChatMessage {

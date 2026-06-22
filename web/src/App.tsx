@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, sendMessage } from "./api";
 import { clearAuth, connectBungie, getAuth } from "./auth";
 import LookupCard from "./LookupCard";
-import { parseLookups } from "./lookups";
 import type { BungieAuth, ChatMessage } from "./types";
 
 function threadId(): string {
@@ -50,15 +49,15 @@ export default function App() {
 
     try {
       const res = await sendMessage(trimmed, thread.current);
-      const lookups = parseLookups(res.reply) ?? undefined;
+      const lookups = res.lookups && res.lookups.length > 0 ? res.lookups : undefined;
       setMessages((m) => [
         ...m,
         {
           id: crypto.randomUUID(),
           role: "ghost",
-          // Keep the prose as a fallback (and for screen readers): for a lookup it's
-          // the payload's `summary`, joined when several lookups came back.
-          text: lookups ? lookups.map((l) => l.summary).join("\n\n") : res.reply,
+          // For a lookup turn the card(s) carry the data and `reply` is Ghost's
+          // natural-language take shown beneath them; for a plain turn it's the answer.
+          text: res.reply,
           tools: res.tool_calls,
           lookups,
         },
@@ -129,11 +128,9 @@ export default function App() {
 
         {messages.map((m) => (
           <div key={m.id} className={`row ${m.role}`}>
-            {m.lookups && m.lookups.length > 0 ? (
-              m.lookups.map((lk, i) => <LookupCard key={i} data={lk} />)
-            ) : (
-              <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>
-            )}
+            {/* Activity-lookup cards (if any), then Ghost's natural-language take. */}
+            {m.lookups?.map((lk, i) => <LookupCard key={i} data={lk} />)}
+            {m.text && <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>}
             {m.error && m.retry && (
               <button className="retry" onClick={() => send(m.retry!)} disabled={busy}>
                 ↻ Try again
