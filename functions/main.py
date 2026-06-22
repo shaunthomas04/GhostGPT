@@ -43,7 +43,12 @@ from typing import Any
 # values, so the secret is always what's actually used.
 os.environ.setdefault("OPENAI_API_KEY", "placeholder-discovery-only")
 os.environ.setdefault("BUNGIE_API_KEY", "placeholder-discovery-only")
+os.environ.setdefault("BUNGIE_CLIENT_ID", "placeholder-discovery-only")
+os.environ.setdefault("BUNGIE_CLIENT_SECRET", "placeholder-discovery-only")
 
+import secrets as secretsmod
+
+import httpx
 from firebase_functions import https_fn, options
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
@@ -187,3 +192,119 @@ def health(_req: https_fn.Request) -> https_fn.Response:
         status=200,
         mimetype="application/json",
     )
+
+
+# ── Bungie OAuth (server-side) ────────────────────────────────────────────────
+# The token exchange needs the client secret, which must never reach the browser.
+# `authlogin` redirects to Bungie; Bungie redirects back to `authcallback`, which
+# exchanges the code and hands the access token to the SPA. The frontend only
+# ever navigates to /auth/login — it never sees the client id/secret or the
+# Cloud Run URLs (Firebase Hosting rewrites map /auth/** to these functions).
+BUNGIE_AUTH_URL = "https://www.bungie.net/en/OAuth/Authorize"
+BUNGIE_TOKEN_URL = "https://www.bungie.net/platform/app/oauth/token/"
+_OAUTH_SECRETS = ["BUNGIE_API_KEY", "BUNGIE_CLIENT_ID", "BUNGIE_CLIENT_SECRET"]
+# Firebase Hosting strips every incoming cookie EXCEPT one named `__session`
+# before proxying to a function, so the CSRF state cookie must use that name.
+_STATE_COOKIE = "__session"
+
+
+def _read_cookie(header: str, name: str) -> str:
+    for part in header.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return ""
+
+
+@https_fn.on_request(secrets=_OAUTH_SECRETS)
+def authlogin(_req: https_fn.Request) -> https_fn.Response:
+    """Start the Bungie OAuth flow with a CSRF state cookie."""
+    state = secretsmod.token_hex(16)
+    url = (
+        f"{BUNGIE_AUTH_URL}?client_id={settings.bungie_client_id}"
+        f"&response_type=code&state={state}"
+    )
+    resp = https_fn.Response("", status=302)
+    resp.headers["Location"] = url
+    # Cache-Control: private is required for Hosting to forward the __session cookie.
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["Set-Cookie"] = (
+        f"{_STATE_COOKIE}={state}; Path=/; Max-Age=600; "
+        "HttpOnly; Secure; SameSite=Lax"
+    )
+    return resp
+
+
+async def _exchange_code(code: str) -> dict[str, Any]:
+    """Exchange an auth code for tokens and resolve the Destiny membership."""
+    async with httpx.AsyncClient() as client:
+        r = await client.post(
+            BUNGIE_TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": settings.bungie_client_id,
+                "client_secret": settings.bungie_client_secret,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        r.raise_for_status()
+        token_data = r.json()
+
+    access_token = token_data["access_token"]
+    async with BungieService(access_token, settings.bungie_api_key) as service:
+        memberships = await service.get_memberships()
+
+    all_memberships = memberships.get("destinyMemberships", [])
+    primary_id = memberships.get("primaryMembershipId")
+    membership = None
+    if primary_id:
+        membership = next(
+            (m for m in all_memberships if m["membershipId"] == primary_id), None
+        )
+    if not membership and all_memberships:
+        membership = all_memberships[0]
+    if not membership:
+        raise RuntimeError("No Destiny 2 membership found on this account.")
+
+    return {
+        "access_token": access_token,
+        "membership_type": membership["membershipType"],
+        "membership_id": membership["membershipId"],
+        "display_name": membership.get("bungieGlobalDisplayName", "Guardian"),
+    }
+
+
+@https_fn.on_request(secrets=_OAUTH_SECRETS)
+def authcallback(req: https_fn.Request) -> https_fn.Response:
+    """Finish OAuth: validate state, exchange the code, hand tokens to the SPA.
+
+    Returns a tiny HTML page that stashes the auth payload in sessionStorage and
+    redirects to the app root — so the token never lands in the URL or history.
+    """
+    code = req.args.get("code")
+    state = req.args.get("state")
+    expected = _read_cookie(req.headers.get("Cookie", ""), _STATE_COOKIE)
+
+    if not code or not state or state != expected:
+        return https_fn.Response("Invalid OAuth state — try connecting again.", status=400)
+
+    try:
+        payload = asyncio.run(_exchange_code(code))
+    except Exception as exc:
+        return https_fn.Response(f"Bungie auth failed: {exc or type(exc).__name__}", status=502)
+
+    # Double json.dumps -> a safely-escaped JS string literal.
+    js_literal = json.dumps(json.dumps(payload))
+    html = (
+        "<!doctype html><meta charset=utf-8><title>Connecting…</title>"
+        "<body style='background:#0a0b0d;color:#e7e9ee;font:15px system-ui;"
+        "display:grid;place-items:center;height:100vh'>Connecting…"
+        f"<script>sessionStorage.setItem('ghostgpt_auth',{js_literal});"
+        "location.replace('/');</script>"
+    )
+    resp = https_fn.Response(html, status=200, mimetype="text/html")
+    resp.headers["Cache-Control"] = "private, no-store"
+    # Clear the state cookie now that it's been used.
+    resp.headers["Set-Cookie"] = f"{_STATE_COOKIE}=; Path=/; Max-Age=0"
+    return resp
