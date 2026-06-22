@@ -19,7 +19,23 @@
       "Bash(grep -niA3 -E \"run|setup|install|env|pip|python -m|quick\")",
       "Bash(grep *)",
       "Bash(python *)",
-      "WebFetch(domain:github.com)"
+      "WebFetch(domain:github.com)",
+      "Bash(echo \"exit:$?\")",
+      "Bash(chmod +x functions/sync_package.sh)",
+      "Bash(bash functions/sync_package.sh)",
+      "Bash(python3.12 --version)",
+      "Bash(python3.12 -m venv venv)",
+      "Bash(./venv/bin/python -m pip install --quiet --upgrade pip)",
+      "Bash(./venv/bin/python -m pip install --quiet -r requirements.txt)",
+      "Bash(./venv/bin/python -c \"import firebase_functions, langgraph, langchain_openai; print\\('SDK imports OK'\\)\")",
+      "Bash(./venv/bin/python -c \"import main; print\\('discovery import OK — functions:', [n for n in dir\\(main\\) if n in \\('chat','health'\\)]\\)\")",
+      "Bash(env *)",
+      "Bash(firebase functions:list)",
+      "Bash(gcloud functions *)",
+      "Bash(curl *)",
+      "Bash(git check-ignore *)",
+      "Bash(git -C /home/shaun/Desktop/projects/GhostGPT add -n functions/)",
+      "Bash(git -C /home/shaun/Desktop/projects/GhostGPT status --ignored --porcelain functions/)"
     ]
   }
 }

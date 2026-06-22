@@ -1,0 +1,13 @@
+# Firebase runtime
+firebase-functions>=0.4.0
+firebase-admin>=6.5.0
+
+# GhostGPT agent dependencies (kept in sync with the root requirements.txt).
+# The ghostgpt package itself is vendored into ./ghostgpt by sync_package.sh at
+# deploy time (see firebase.json predeploy), so it is NOT listed here.
+langchain-openai>=0.2.0
+langchain-core>=0.3.0
+langgraph>=0.2.0
+httpx>=0.28.0
+pydantic>=2.9.0
+pydantic-settings>=2.6.0

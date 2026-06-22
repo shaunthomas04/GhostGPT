@@ -1,0 +1,19 @@
+{
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "ghostgpt-agent",
+      "runtime": "python312",
+      "ignore": [
+        "venv",
+        ".venv",
+        ".git",
+        "__pycache__",
+        "*.local"
+      ],
+      "predeploy": [
+        "bash \"$RESOURCE_DIR/sync_package.sh\""
+      ]
+    }
+  ]
+}
