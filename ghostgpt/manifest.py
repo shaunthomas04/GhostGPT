@@ -49,6 +49,7 @@ class ManifestService:
         self._activities: dict[int, str] = {}      # hash -> activity name (scouting)
         self._raids: dict[str, set[int]] = {}       # raid name -> its activity hashes
         self._dungeons: dict[str, set[int]] = {}    # dungeon name -> its activity hashes
+        self._grandmasters: dict[str, set[int]] = {}  # GM strike/conquest name -> hashes
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -59,9 +60,9 @@ class ManifestService:
             self._version = meta["version"]
             paths = meta["jsonWorldComponentContentPaths"]["en"]
             self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
-            self._activities, self._raids, self._dungeons = await self._load_activity_defs(
-                client, paths.get("DestinyActivityDefinition")
-            )
+            (
+                self._activities, self._raids, self._dungeons, self._grandmasters
+            ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
         cache_file = self._cache_dir / f"items-{self._version}.json"
@@ -89,14 +90,14 @@ class ManifestService:
 
     async def _load_activity_defs(
         self, client: httpx.AsyncClient, path: str | None
-    ) -> tuple[dict[int, str], dict[str, set[int]], dict[str, set[int]]]:
+    ) -> tuple[dict[int, str], dict[str, set[int]], dict[str, set[int]], dict[str, set[int]]]:
         """Load DestinyActivityDefinition down to hash -> [name, is_raid, is_dungeon],
-        cached on disk. Returns (hash -> name) for general lookups plus raid and
-        dungeon family maps (name -> hashes) for clear reporting. One activity (e.g.
-        "King's Fall") spans several hashes (normal/master/legacy), so they're grouped
-        by cleaned display name."""
+        cached on disk. Returns (hash -> name) for general lookups plus raid, dungeon,
+        and Grandmaster family maps (name -> hashes) for clear reporting. One activity
+        (e.g. "King's Fall") spans several hashes (normal/master/legacy), so they're
+        grouped by cleaned display name."""
         if not path:
-            return {}, {}, {}
+            return {}, {}, {}, {}
         cache_file = self._cache_dir / f"activitymodes4-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
@@ -123,6 +124,7 @@ class ManifestService:
         names: dict[int, str] = {}
         raids: dict[str, set[int]] = {}
         dungeons: dict[str, set[int]] = {}
+        grandmasters: dict[str, set[int]] = {}
         for h, (name, is_raid, is_dungeon) in raw.items():
             activity_hash = int(h)
             names[activity_hash] = name
@@ -131,7 +133,12 @@ class ManifestService:
                 raids.setdefault(family, set()).add(activity_hash)
             if is_dungeon:
                 dungeons.setdefault(family, set()).add(activity_hash)
-        return names, raids, dungeons
+            # Grandmaster endgame: legacy GM Nightfalls AND the current GM Conquests
+            # that replaced them in The Edge of Fate (both carry "Grandmaster"). Detected
+            # by name, so the live manifest keeps this current as content rotates.
+            if _is_grandmaster_nightfall(name):
+                grandmasters.setdefault(_clean_gm_name(name), set()).add(activity_hash)
+        return names, raids, dungeons, grandmasters
 
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
@@ -169,6 +176,12 @@ class ManifestService:
         """Dungeon name -> every activity hash for that dungeon (all versions)."""
         return self._dungeons
 
+    def grandmaster_groups(self) -> dict[str, set[int]]:
+        """Grandmaster strike/conquest name -> its activity hashes. Covers legacy GM
+        Nightfalls and the GM Conquests that replaced them (Edge of Fate), so a
+        player's GM clears total across both eras."""
+        return self._grandmasters
+
 
 def _clean_activity_family_name(name: str) -> str:
     """Collapse an activity's difficulty variants to one family name, so a player's
@@ -177,6 +190,26 @@ def _clean_activity_family_name(name: str) -> str:
     base = name.split(":")[0]
     base = re.sub(r"\s*\(.*\)\s*$", "", base)  # drop a trailing "(Master)" etc.
     return base.strip()
+
+
+def _is_grandmaster_nightfall(name: str) -> bool:
+    """True for the GM strike lineage: legacy GM Nightfalls and the GM Conquests that
+    replaced them. Requires "grandmaster" plus a strike context ("nightfall"/"conquest")
+    so unrelated GM activities (e.g. "Excision: Grandmaster") are excluded."""
+    low = name.casefold()
+    return "grandmaster" in low and ("nightfall" in low or "conquest" in low)
+
+
+def _clean_gm_name(name: str) -> str:
+    """Reduce a GM activity name to its strike/conquest, so both eras of the same
+    activity group together: "Nightfall Grandmaster: The Corrupted" and a "Grandmaster
+    Conquest: The Corrupted" both become "The Corrupted". The bare rotating legacy GM
+    ("Nightfall: Grandmaster") becomes "Grandmaster Nightfall"."""
+    base = re.sub(r"\s*:\s*customize\s*$", "", name, flags=re.IGNORECASE)  # drop ": Customize"
+    if ":" in base:
+        tail = base.split(":", 1)[1].strip()
+        base = "Grandmaster Nightfall" if tail.casefold() == "grandmaster" else tail
+    return base.strip() or name.strip()
 
 
 def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:

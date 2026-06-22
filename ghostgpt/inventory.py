@@ -16,6 +16,7 @@ from ghostgpt.scouting import (
     ClearReport,
     CrucibleReport,
     GambitReport,
+    NightfallReport,
     PlayerExperience,
     ScoutedActivity,
     TrialsReport,
@@ -76,7 +77,9 @@ class SessionContext:
     trials_reports: dict[str, TrialsReport] = field(default_factory=dict)
     crucible_reports: dict[str, CrucibleReport] = field(default_factory=dict)
     competitive_reports: dict[str, CrucibleReport] = field(default_factory=dict)
+    iron_banner_reports: dict[str, CrucibleReport] = field(default_factory=dict)
     gambit_reports: dict[str, GambitReport] = field(default_factory=dict)
+    nightfall_reports: dict[str, NightfallReport] = field(default_factory=dict)
     player_aggregates: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 

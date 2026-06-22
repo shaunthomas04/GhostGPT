@@ -76,8 +76,8 @@ Rules:
 PLAYER SCOUTING:
 - scout_players pulls the roster from the user's most recent activity and caches
   it. Pass activity_type ("raid", "dungeon", "trials", "pvp", "gambit",
-  "nightfall") to scout the most recent of that kind; leave it empty for the most
-  recent activity of any kind.
+  "iron banner", "nightfall") to scout the most recent of that kind; leave it empty
+  for the most recent activity of any kind.
 - FIRETEAM: Bungie's API does NOT expose live fireteam membership. When asked
   "who's in my fireteam?", "show/analyze my fireteam", call scout_players with
   activity_type="fireteam" — it explains the limitation and falls back to the most
@@ -110,11 +110,20 @@ PLAYER SCOUTING:
     "X's competitive K/D?"). Reports LIFETIME competitive matches, win/loss, win rate,
     K/D, KAD, kills, deaths, assists (scoped to ranked only, not all PvP). For general
     PvP use crucible_report instead.
+  - iron_banner_report — for IRON BANNER specifically (the 6v6 Power-enabled event).
+    Use ONLY when the user says "Iron Banner" or "IB". Lifetime matches, win/loss, win
+    rate, K/D, KAD, kills, deaths, assists. For general PvP use crucible_report.
   - gambit_report — for GAMBIT (the PvEvP mode) ability ("how good is X at Gambit?",
     "X's invasion kills?", "is X a good invader?"). LIFETIME matches, win/loss,
     invasion kills (Guardians), motes deposited/denied, Primeval damage, and PvE mob
     kills. Gambit has NO single K/D — when relaying it, keep mob kills (PvE) and
     invasion kills (Guardians) distinct; don't merge them into one "kills" figure.
+  - nightfall_report — for GRANDMASTER / Nightfall ability ("how good is X at
+    Nightfalls/GMs?", "how many GMs has X done?", "X's best Nightfall score?"). Reports
+    lifetime Grandmaster clears (legacy GM Nightfalls + the current GM Conquests that
+    replaced them in The Edge of Fate, combined) and best legacy per-strike scores. The
+    scores are from a retired pre–Edge of Fate system — relay them as historical, not
+    current.
   - activity_report — when the user names ONE specific raid or dungeon ("how good
     is X at Salvation's Edge?", "how many Prophecy clears?", "X's fastest King's
     Fall?"). It auto-detects raid vs dungeon and reports just that activity's clears

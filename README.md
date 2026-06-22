@@ -79,3 +79,11 @@ pytest          # build engine tests — no LLM, no network, no API keys needed
 ## Status
 
 Phases 1–4 of the MVP (inventory assistant, inventory actions, loadout management, build generation) are implemented for the CLI, on the current Armor 3.0 stat system. The FastAPI/PostgreSQL/Redis/React service deployment from `CLAUDE.md` is the next milestone — the audit logger and service layer are already interface-driven so they can be swapped in.
+
+### Known limitations / still needs work
+
+The player-scouting activity trackers are functional but **not finished** — a few rely on Bungie data that is incomplete or inconsistent across accounts/eras, so numbers can diverge from third-party trackers.
+
+- **Nightfall / Grandmaster tracking is unverified and likely needs more work.** The Edge of Fate (July 2025) removed Grandmaster Nightfalls and replaced them with the Portal + GM Conquest system, so `nightfall_report` combines legacy GM Nightfall clears with current GM Conquest clears (detected by name from the live manifest). This logic hasn't been validated against a known-good source, and it's unclear whether the GM detection captures every current GM activity or counts them the way players expect. **Revisit and confirm the Grandmaster tracking before relying on it.**
+- **Iron Banner** falls back to activity-history aggregation when Bungie's per-mode stats bucket is empty (a known API bug), which can undercount very old play.
+- Per-playlist lifetime totals (Competitive, etc.) can differ by a few percent from sites that bank their own PGCR history.

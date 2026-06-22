@@ -29,6 +29,7 @@ ACTIVITY_MODES: dict[str, tuple[int, str]] = {
     "crucible": (5, "Crucible"),
     "pvp": (5, "Crucible"),
     "gambit": (63, "Gambit"),
+    "iron banner": (19, "Iron Banner"),
     "nightfall": (16, "Nightfall"),
     "strike": (18, "Strike"),
     "story": (2, "Story"),
@@ -108,6 +109,19 @@ class ClearReport:
 
 
 @dataclass(slots=True)
+class NightfallReport:
+    """A player's Grandmaster endgame record: total GM clears (legacy GM Nightfalls +
+    current GM Conquests, combined), a per-activity breakdown, and their best legacy
+    per-strike Nightfall scores (a system Edge of Fate retired, so those are frozen
+    historical highs)."""
+
+    bungie_name: str
+    gm_clears: int
+    gm_entries: list["ClearStat"] = field(default_factory=list)
+    best_scores: list[tuple[str, int]] = field(default_factory=list)  # (strike, high score)
+
+
+@dataclass(slots=True)
 class ClearedInstance:
     """One completed activity instance from a player's history — enough to look up
     its PGCR and decide whether it was a full clear."""
@@ -174,12 +188,14 @@ class TrialsReport:
 CRUCIBLE_OPPONENTS_DEFEATED_METRIC = 811894228
 
 
-# DestinyActivityModeType for the ranked Competitive playlist, plus the key Bungie
-# returns it under from GetHistoricalStats. The account-merge endpoint has no
-# competitive bucket, so it's read with characterId=0 (all characters merged,
+# DestinyActivityModeTypes for the single-playlist PvP reports, plus the key Bungie
+# returns each under from GetHistoricalStats. The account-merge endpoint has no
+# per-playlist bucket, so these are read with characterId=0 (all characters merged,
 # including deleted ones) for a true lifetime total.
 COMPETITIVE_MODE = 69
 _COMPETITIVE_KEY = "pvpCompetitive"
+IRON_BANNER_MODE = 19
+_IRON_BANNER_KEY = "ironBanner"
 
 
 @dataclass(slots=True)
@@ -454,13 +470,14 @@ def parse_crucible(stats: dict, name: str) -> CrucibleReport:
     )
 
 
-def parse_competitive(merged: dict, name: str) -> CrucibleReport:
-    """Build a CrucibleReport for the ranked Competitive playlist from a
-    GetHistoricalStats response fetched with characterId=0 — Bungie's all-characters
-    merged aggregate, which (unlike summing the player's *current* characters)
-    includes deleted characters, so it's a true lifetime total. Ratios come straight
-    from Bungie's own merged `killsDeathsRatio` / `killsDeathsAssists`."""
-    block = (merged.get(_COMPETITIVE_KEY, {}) or {}).get("allTime", {}) or {}
+def _parse_pvp_mode(merged: dict, key: str, name: str) -> CrucibleReport:
+    """Build a CrucibleReport from one playlist's block of a GetHistoricalStats
+    response fetched with characterId=0 — Bungie's all-characters merged aggregate,
+    which (unlike summing the player's *current* characters) includes deleted
+    characters, so it's a true lifetime total. Ratios come straight from Bungie's own
+    merged `killsDeathsRatio` / `killsDeathsAssists`. Shared by every single-playlist
+    PvP report (Competitive, Iron Banner)."""
+    block = (merged.get(key, {}) or {}).get("allTime", {}) or {}
     return _pvp_report(
         name,
         matches=int(_stat(block, "activitiesEntered")),
@@ -471,6 +488,39 @@ def parse_competitive(merged: dict, name: str) -> CrucibleReport:
         kd=round(float(_stat(block, "killsDeathsRatio")), 2),
         kda=round(float(_stat(block, "killsDeathsAssists")), 2),
     )
+
+
+def parse_competitive(merged: dict, name: str) -> CrucibleReport:
+    """Ranked Competitive playlist (mode 69) lifetime report."""
+    return _parse_pvp_mode(merged, _COMPETITIVE_KEY, name)
+
+
+def parse_iron_banner(merged: dict, name: str) -> CrucibleReport:
+    """Iron Banner (mode 19) lifetime report — same PvP shape as Competitive."""
+    return _parse_pvp_mode(merged, _IRON_BANNER_KEY, name)
+
+
+def aggregate_pvp_history(history_pages: list[dict], name: str) -> CrucibleReport:
+    """Build a CrucibleReport by summing a player's per-match activity history (one
+    activity = one match; a win is `standing` == 0). This is the fallback for when
+    Bungie's per-mode aggregate bucket is empty — a known API bug where per-playlist
+    stats come back blank for some accounts even though the matches exist
+    (Bungie-net/api issues #252, #1380). It's the same approach community PGCR
+    trackers use, bounded by however far back Bungie's activity history reaches (so it
+    can undercount very old play that the history endpoint no longer returns)."""
+    kills = deaths = assists = matches = wins = 0
+    for page in history_pages:
+        for activity in page.get("activities", []) or []:
+            values = activity.get("values", {})
+            matches += 1
+            kills += int(_stat(values, "kills"))
+            deaths += int(_stat(values, "deaths"))
+            assists += int(_stat(values, "assists"))
+            if "standing" in values and _stat(values, "standing") == 0:
+                wins += 1
+    kd = round(kills / deaths, 2) if deaths else float(kills)
+    kda = round((kills + assists / 2) / deaths, 2) if deaths else float(kills + assists / 2)
+    return _pvp_report(name, matches, wins, kills, deaths, assists, kd, kda)
 
 
 def parse_gambit(merged: dict, name: str) -> GambitReport:
@@ -534,6 +584,56 @@ def read_opponents_defeated(profile: dict) -> int | None:
     return _metric_value(node) if node is not None else None
 
 
+# Lifetime per-Nightfall high-score metrics (Metrics component). The Edge of Fate
+# retired Nightfall scoring (replaced by the Portal's A/B rank), so this set is FROZEN
+# — no new strikes will be added — which is why hardcoding the hashes is correct here
+# rather than reloading a manifest table on every startup forever. A few strikes have
+# two metric hashes; read_nightfall_scores keeps the higher value per strike.
+NIGHTFALL_SCORE_METRICS: dict[int, str] = {
+    3543375894: "A Garden World",
+    1065851514: "Birthplace of the Vile",
+    356508148: "Broodhold",
+    1118387860: "Exodus Crash",
+    3207420772: "Exodus Crash",
+    2894593528: "Fallen S.A.B.E.R.",
+    3146366866: "Insight Terminus",
+    3139878529: "Lake of Shadows",
+    3209483141: "Proving Grounds",
+    2894079898: "Savathûn's Song",
+    40546883: "Strange Terrain",
+    3036740778: "The Arms Dealer",
+    2920064672: "The Corrupted",
+    103014972: "The Devils' Lair",
+    136014172: "The Disgraced",
+    326550718: "The Festering Core",
+    2883115929: "The Glassway",
+    449969041: "The Hollowed Lair",
+    3466351705: "The Inverted Spire",
+    3181525833: "The Lightblade",
+    2457392818: "The Pyramidion",
+    1666283222: "The Scarlet Keep",
+    2778406657: "Tree of Probabilities",
+    4140273235: "Warden of Nothing",
+}
+
+
+def read_nightfall_scores(profile: dict, limit: int = 5) -> list[tuple[str, int]]:
+    """A player's best legacy Nightfall scores from the Metrics component — one high
+    score per strike, highest first, top `limit`. Strikes with two metric hashes are
+    deduped to the higher value. Empty when metrics are private or unscored (so a
+    purely post–Edge of Fate player simply shows none)."""
+    metrics = _metrics(profile)
+    best: dict[str, int] = {}
+    for metric_hash, strike in NIGHTFALL_SCORE_METRICS.items():
+        node = metrics.get(str(metric_hash))
+        if node is None:
+            continue
+        value = _metric_value(node)
+        if value > 0:
+            best[strike] = max(best.get(strike, 0), value)
+    return sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+
+
 def build_trials_report(history_pages: list[dict], name: str) -> TrialsReport:
     """Aggregate a player's Trials of Osiris record from their mode-84 activity
     history (the source community stat sites use — Bungie's GetHistoricalStats has no
@@ -592,6 +692,21 @@ def build_clear_report(
         entries.append(ClearStat(name=family_name, clears=clears))
     entries.sort(key=lambda e: e.clears, reverse=True)
     return ClearReport(bungie_name=name, total_clears=total, entries=entries)
+
+
+def build_nightfall_report(
+    aggregates: list[dict], gm_groups: dict[str, set[int]], profile: dict, name: str
+) -> NightfallReport:
+    """A player's Grandmaster endgame report: GM clears (legacy GM Nightfalls + current
+    GM Conquests) totalled from AggregateActivityStats via the manifest GM groups, plus
+    their best legacy per-strike Nightfall scores from the Metrics component."""
+    clears = build_clear_report(aggregates, gm_groups, name)
+    return NightfallReport(
+        bungie_name=name,
+        gm_clears=clears.total_clears,
+        gm_entries=clears.entries,
+        best_scores=read_nightfall_scores(profile),
+    )
 
 
 def collect_cleared_instances(
