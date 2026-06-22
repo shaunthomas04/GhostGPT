@@ -3,19 +3,22 @@
 A minimal conversational tool loop:
 
     assistant ⇄ tools
-        ├→ END                     (assistant prose is the answer)
-        └→ finalize → END          (an activity lookup ran this turn)
+        └→ END                     (assistant prose is the answer)
 
 The LLM understands intent and orchestrates; the deterministic tools execute. The
 assistant keeps looping through tools until it has a final answer — this is what
 lets a turn chain multiple tools (e.g. scout_players to build a roster, then
-raid_report for a named player). Once the assistant stops calling tools, the turn
-ends one of two ways: if any activity-lookup (player-scouting) tool ran this turn,
-the `finalize` node surfaces its structured JSON (`ghostgpt.scouting_schemas`) to
-the caller verbatim, so the UI can render it; otherwise the assistant's prose is the
-answer. Graph state is a typed Pydantic model.
+raid_report for a named player). Once the assistant stops calling tools the turn
+ends and its prose is the answer.
+
+For an activity-lookup (player-scouting) turn the deterministic tool also produced
+structured JSON (`ghostgpt.scouting_schemas`). That JSON is the data contract the
+UI renders as a card, so it travels to the caller on its own channel via
+`lookup_payloads` — separate from the assistant's prose, which becomes Ghost's
+natural-language take shown beneath the card. Graph state is a typed Pydantic model.
 """
 
+import json
 from typing import Annotated, Any
 
 from langchain_core.messages import (
@@ -90,10 +93,14 @@ Rules:
 
 PLAYER SCOUTING:
 - The scouting tools below (scout_players, analyze_player, rank_players, the *_report
-  tools, activity_report) are ACTIVITY LOOKUPS. Their result is structured data shown
-  to the user directly (the UI renders it), so you don't need to re-summarize it in
-  prose. What matters is that you END the turn having called the tool that actually
-  ANSWERS the question.
+  tools, activity_report) are ACTIVITY LOOKUPS. Their result is structured data the UI
+  renders as a card, and the system writes the natural-language take on it for you —
+  so you do NOT narrate the result yourself. What matters is that you END the turn
+  having called the tool that actually ANSWERS the question.
+- ALWAYS call the matching tool for a scouting question, EVERY time it's asked — even
+  if you (or the card) already covered that player earlier this conversation. Never
+  answer a scouting question from memory or prior context; the lookup must run again so
+  its card and summary are regenerated. If you skip the tool, the user gets no card.
 - For "how good is X at <activity>?", call the matching report tool DIRECTLY with
   player=X (e.g. raid_report with player="roach"). These tools fuzzy-match the name
   and auto-scout the recent fireteam themselves, so you do NOT need to call
@@ -171,6 +178,18 @@ PLAYER SCOUTING:
 Be concise. Speak like Ghost from the game — helpful, a little dry, always loyal."""
 
 
+NARRATION_PROMPT = """You are Ghost from Destiny 2 — loyal, helpful, a little dry. An activity lookup just
+ran for the Guardian and the UI is showing it as a card. Below is exactly what that
+lookup found. Write a SHORT (1–2 sentence) spoken take on what stands out.
+
+- Don't recite every figure — the card already lists them. Tell the story: the player's
+  strongest or weakest spot, a standout clear time, or a notable caveat.
+- Be precise and never invent or round beyond the data. If a raid/dungeon shows no full
+  clear (checkpoint-only), don't present it as a full clear.
+- If several players are shown, compare them in a sentence.
+- Speak only the take — no preamble, no greeting, no bullet lists."""
+
+
 class AgentState(BaseModel):
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
 
@@ -190,18 +209,53 @@ def _lookup_tool_results_this_turn(messages: list[AnyMessage]) -> list[ToolMessa
     return results
 
 
-def _lookup_final_answer(messages: list[AnyMessage]) -> str | None:
-    """The structured JSON to surface verbatim for this turn, or None if no activity
-    lookup ran. scout_players is treated as a roster-building step: when a report-style
-    lookup also ran, the report(s) are the answer and the roster is dropped. Multiple
-    answering lookups (e.g. comparing two players) are wrapped into a JSON array."""
+def _answering_lookups(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """The activity-lookup ToolMessage(s) that ANSWER this turn. scout_players is a
+    roster-building step: when a report-style lookup also ran, the report(s) are the
+    answer and the roster is dropped; otherwise the scout result stands on its own."""
     results = _lookup_tool_results_this_turn(messages)
-    if not results:
-        return None
     reports = [m for m in results if m.name != "scout_players"]
-    answering = reports or results
-    payloads = [str(m.content) for m in answering]
-    return payloads[0] if len(payloads) == 1 else "[" + ",".join(payloads) + "]"
+    return reports or results
+
+
+def lookup_payloads(messages: list[AnyMessage]) -> list[dict[str, Any]]:
+    """Parsed activity-lookup payload(s) answering this turn, for the UI to render as
+    cards. Empty when no lookup ran. This is the structured data channel that travels
+    alongside the assistant's natural-language prose, rather than replacing it."""
+    payloads: list[dict[str, Any]] = []
+    for message in _answering_lookups(messages):
+        try:
+            payloads.append(json.loads(str(message.content)))
+        except (ValueError, TypeError):
+            continue
+    return payloads
+
+
+def _prune_incomplete_tool_calls(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Drop incomplete tool-call exchanges before sending history to the LLM.
+
+    LangGraph checkpoints state after every node, so a turn that died after the
+    assistant requested a tool but before the ToolMessage came back leaves the saved
+    history ending in an AIMessage whose tool_calls have no responses. OpenAI then
+    rejects the whole thread ("an assistant message with 'tool_calls' must be followed
+    by tool messages"), poisoning every later turn on that thread_id. We drop any such
+    unanswered assistant tool request (and any orphaned tool responses) so one crashed
+    turn can't break the conversation. A fully-answered exchange is left untouched."""
+    answered_ids = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+
+    pruned: list[AnyMessage] = []
+    complete_call_ids: set[str] = set()
+    for message in messages:
+        if isinstance(message, AIMessage) and message.tool_calls:
+            if all(tc["id"] in answered_ids for tc in message.tool_calls):
+                complete_call_ids.update(tc["id"] for tc in message.tool_calls)
+                pruned.append(message)
+            # else: unanswered tool request from a crashed turn — drop it.
+        elif isinstance(message, ToolMessage) and message.tool_call_id not in complete_call_ids:
+            pass  # orphaned response whose assistant request was dropped — drop it too.
+        else:
+            pruned.append(message)
+    return pruned
 
 
 def create_agent(
@@ -212,35 +266,49 @@ def create_agent(
     llm_with_tools = llm.bind_tools(tools)
 
     async def assistant(state: AgentState) -> dict[str, Any]:
+        history = _prune_incomplete_tool_calls(list(state.messages))
         response = await llm_with_tools.ainvoke(
-            [SystemMessage(content=ASSISTANT_PROMPT)] + list(state.messages)
+            [SystemMessage(content=ASSISTANT_PROMPT)] + history
         )
         return {"messages": [response]}
 
-    async def finalize_lookup(state: AgentState) -> dict[str, Any]:
-        """Emit the turn's activity-lookup JSON as the final answer, replacing the
-        LLM's narration (CLAUDE.md: deterministic data is the contract)."""
-        payload = _lookup_final_answer(list(state.messages)) or ""
-        return {"messages": [AIMessage(content=payload)]}
+    async def narrate(state: AgentState) -> dict[str, Any]:
+        """Deterministic explanation layer (CLAUDE.md's recommendation_generation node).
+
+        When an activity lookup ran this turn, the structured payload is the data
+        contract the UI renders as a card; here a focused LLM call turns that exact data
+        into Ghost's short spoken take, shown beneath the card. Driving narration off the
+        looked-up data (not the conversational model's free recall) keeps it accurate and
+        keeps the card and the prose describing the same numbers."""
+        payloads = lookup_payloads(list(state.messages))
+        data = "\n\n".join(
+            str(p.get("summary", "")).strip() for p in payloads if p.get("summary")
+        )
+        if not data:
+            return {"messages": [AIMessage(content="")]}
+        response = await llm.ainvoke(
+            [SystemMessage(content=NARRATION_PROMPT), HumanMessage(content=data)]
+        )
+        return {"messages": [AIMessage(content=str(response.content))]}
 
     def route(state: AgentState) -> str:
         # Still calling tools → keep looping (this is what lets scout→report chain).
-        # Otherwise the assistant has a final answer: if an activity lookup ran this
-        # turn, surface its JSON; if not, the assistant's prose is the answer.
+        # Otherwise the assistant is done: if an activity lookup ran this turn, hand off
+        # to narrate (the card + a take on its data); if not, the prose is the answer.
         last = state.messages[-1]
         if getattr(last, "tool_calls", None):
             return "tools"
-        return "finalize" if _lookup_final_answer(list(state.messages)) else END
+        return "narrate" if lookup_payloads(list(state.messages)) else END
 
     graph = StateGraph(AgentState)
     graph.add_node("assistant", assistant)
     graph.add_node("tools", ToolNode(tools))
-    graph.add_node("finalize", finalize_lookup)
+    graph.add_node("narrate", narrate)
     graph.set_entry_point("assistant")
     graph.add_conditional_edges(
-        "assistant", route, {"tools": "tools", "finalize": "finalize", END: END}
+        "assistant", route, {"tools": "tools", "narrate": "narrate", END: END}
     )
     graph.add_edge("tools", "assistant")
-    graph.add_edge("finalize", END)
+    graph.add_edge("narrate", END)
 
     return graph.compile(checkpointer=checkpointer)

@@ -9,14 +9,13 @@ agent and print Ghost's reply.
 """
 
 import asyncio
-import json
 import sys
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 
-from ghostgpt.agent import create_agent
+from ghostgpt.agent import create_agent, lookup_payloads
 from ghostgpt.audit import JsonlAuditLogger
 from ghostgpt.auth import authenticate, is_token_expired, load_tokens, refresh_access_token
 from ghostgpt.bungie_service import BungieService
@@ -40,26 +39,10 @@ async def _resolve_tokens(force_reauth: bool) -> dict[str, Any]:
     return tokens
 
 
-def _render(final_text: str) -> str:
-    """For an activity-lookup turn the agent's final answer is structured JSON (which
-    the web UI renders into components); in the terminal we show its human-readable
-    `summary` instead. Plain replies pass through unchanged."""
-    try:
-        payload = json.loads(final_text)
-    except (ValueError, TypeError):
-        return final_text
-    if isinstance(payload, dict) and isinstance(payload.get("summary"), str):
-        return payload["summary"]
-    if isinstance(payload, list):  # multiple lookups (e.g. a comparison)
-        summaries = [p["summary"] for p in payload
-                     if isinstance(p, dict) and isinstance(p.get("summary"), str)]
-        if summaries:
-            return "\n\n".join(summaries)
-    return final_text
-
-
 async def _chat_turn(agent: Any, config: dict[str, Any], user_input: str) -> None:
     final_text = ""
+    # Accumulate the turn's messages so we can pull any activity-lookup payload(s).
+    turn_messages: list[Any] = [HumanMessage(content=user_input)]
     async for update in agent.astream(
         {"messages": [HumanMessage(content=user_input)]},
         config,
@@ -69,13 +52,22 @@ async def _chat_turn(agent: Any, config: dict[str, Any], user_input: str) -> Non
             if not isinstance(payload, dict):
                 continue
             for message in payload.get("messages") or []:
+                turn_messages.append(message)
                 if isinstance(message, AIMessage):
                     if message.tool_calls:
                         names = ", ".join(tc["name"] for tc in message.tool_calls)
                         print(f"  ⋯ {names}")
                     elif message.content:
                         final_text = str(message.content)
-    print(f"\nGhost: {_render(final_text) or '(no response)'}\n")
+
+    # For an activity-lookup turn the web UI renders the structured payload as a card;
+    # in the terminal we print its human-readable `summary`, then Ghost's prose take.
+    summaries = [
+        lk["summary"] for lk in lookup_payloads(turn_messages)
+        if isinstance(lk.get("summary"), str)
+    ]
+    parts = [p for p in ["\n\n".join(summaries), final_text] if p]
+    print(f"\nGhost: {chr(10).join(parts) if parts else '(no response)'}\n")
 
 
 async def run() -> None:

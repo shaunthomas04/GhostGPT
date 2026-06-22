@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, sendMessage } from "./api";
 import { clearAuth, connectBungie, getAuth } from "./auth";
+import LookupCard from "./LookupCard";
 import type { BungieAuth, ChatMessage } from "./types";
 
 function threadId(): string {
@@ -48,9 +49,18 @@ export default function App() {
 
     try {
       const res = await sendMessage(trimmed, thread.current);
+      const lookups = res.lookups && res.lookups.length > 0 ? res.lookups : undefined;
       setMessages((m) => [
         ...m,
-        { id: crypto.randomUUID(), role: "ghost", text: res.reply, tools: res.tool_calls },
+        {
+          id: crypto.randomUUID(),
+          role: "ghost",
+          // For a lookup turn the card(s) carry the data and `reply` is Ghost's
+          // natural-language take shown beneath them; for a plain turn it's the answer.
+          text: res.reply,
+          tools: res.tool_calls,
+          lookups,
+        },
       ]);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
@@ -118,7 +128,9 @@ export default function App() {
 
         {messages.map((m) => (
           <div key={m.id} className={`row ${m.role}`}>
-            <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>
+            {/* Activity-lookup cards (if any), then Ghost's natural-language take. */}
+            {m.lookups?.map((lk, i) => <LookupCard key={i} data={lk} />)}
+            {m.text && <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>}
             {m.error && m.retry && (
               <button className="retry" onClick={() => send(m.retry!)} disabled={busy}>
                 ↻ Try again

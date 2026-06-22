@@ -53,7 +53,7 @@ from firebase_functions import https_fn, options
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 
-from ghostgpt.agent import create_agent
+from ghostgpt.agent import create_agent, lookup_payloads
 from ghostgpt.bungie_service import BungieAPIError, BungieService
 from ghostgpt.config import settings
 from ghostgpt.inventory import SessionContext
@@ -137,7 +137,14 @@ async def _run_turn(
             if msg.content:
                 reply = str(msg.content)
 
-    return {"reply": reply or "(no response)", "tool_calls": tool_calls}
+    # Activity-lookup turns carry structured payload(s) the UI renders as cards,
+    # alongside the assistant's natural-language take. When a lookup ran the card is
+    # the primary answer, so an empty narration is fine — don't force "(no response)".
+    lookups = lookup_payloads(result["messages"])
+    if not reply:
+        reply = "" if lookups else "(no response)"
+
+    return {"reply": reply, "tool_calls": tool_calls, "lookups": lookups}
 
 
 @https_fn.on_request(
