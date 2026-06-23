@@ -1,0 +1,171 @@
+"""Translate a live Bungie profile into the engine's `ArmorPiece`s.
+
+The only impure-ish corner of the build engine: it reads an already-fetched profile
+dict (no network of its own) plus the manifest, and emits the pure `ArmorPiece`s the
+optimizer ranks. Kept apart from `optimizer`/`armor_search` so those stay free of
+Bungie's data shapes.
+
+Recovering each piece's `base` (archetype roll + masterwork, the fixed part) is the
+subtle bit: the live stats from component 304 already include the currently-socketed
+stat mod and tuning, which the optimizer is free to change — so they're stripped back
+out. They're identified structurally by the SHAPE of a plug's stat investment, not by
+hardcoded plug hashes: a general stat mod is +5/+10 to a single stat; tuning is a ±5
+two-stat trade or +1 to all six. Masterwork and the archetype roll don't match either
+shape, so they correctly stay in `base`. (Validate against live gear with
+`scripts/probe_armor.py` — gear-tier sourcing and exact plug shapes are the live
+unknowns; tuning isn't applied yet, so `gear_tier` is left at 1 for now.)
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Iterator
+
+from ghostgpt.build_engine.armor import ArmorPiece, slot_for_bucket
+from ghostgpt.build_engine.stat_calculator import STAT_HASHES, StatBlock
+
+if TYPE_CHECKING:
+    from ghostgpt.manifest import ManifestService
+
+ARMOR_ITEM_TYPE = 2
+TIER_TYPE_EXOTIC = 6
+_CLASS_TYPE_TO_NAME = {0: "titan", 1: "hunter", 2: "warlock"}
+_CLASS_NAME_TO_TYPE = {name: t for t, name in _CLASS_TYPE_TO_NAME.items()}
+_ARMOR_STAT_HASHES = frozenset(STAT_HASHES.values())
+_STAT_MOD_VALUES = frozenset({5, 10})
+
+
+def armor_pieces_from_profile(
+    raw: dict[str, Any], manifest: ManifestService, class_name: str
+) -> list[ArmorPiece]:
+    """Every armor piece the given class owns (characters + vault), as `ArmorPiece`s
+    ready for the optimizer. Pieces whose stats weren't returned (private/missing) are
+    skipped. Requires the profile to have been fetched with item stats (304), instances
+    (300), and sockets (305)."""
+    item_components = raw.get("itemComponents", {})
+    wanted_type = _CLASS_NAME_TO_TYPE.get(class_name)
+    pieces: list[ArmorPiece] = []
+    for instance_id, item_hash in _instances(raw):
+        definition = manifest.item(item_hash)
+        if definition is None or definition.item_type != ARMOR_ITEM_TYPE:
+            continue
+        slot = slot_for_bucket(definition.bucket_hash)
+        if slot is None:
+            continue
+        if wanted_type is not None and definition.class_type != wanted_type:
+            continue
+        live = _live_stats(item_components, instance_id)
+        if live.total() == 0:
+            continue  # stats not returned for this instance — can't optimize it
+        pieces.append(
+            ArmorPiece(
+                instance_id=instance_id,
+                name=definition.name,
+                slot=slot,
+                class_name=_CLASS_TYPE_TO_NAME.get(definition.class_type, class_name),
+                is_exotic=definition.tier_type == TIER_TYPE_EXOTIC,
+                base=_base_stats(manifest, item_components, instance_id, live),
+                gear_tier=1,
+                energy_capacity=_energy_capacity(item_components, instance_id),
+                reserved_energy=_reserved_energy(manifest, item_components, instance_id),
+            )
+        )
+    return pieces
+
+
+def equipped_exotic_armor(
+    raw: dict[str, Any], manifest: ManifestService, character_id: str
+) -> str | None:
+    """The instance id of the exotic armor piece currently equipped on the character, or
+    None if none is. By game rule a character wears at most one exotic armor — that's the
+    piece the stat optimizer locks (the rest of the build is what gets re-optimized)."""
+    equipped = raw.get("characterEquipment", {}).get("data", {}).get(character_id, {})
+    for item in equipped.get("items", []):
+        instance_id = item.get("itemInstanceId")
+        definition = manifest.item(item["itemHash"])
+        if (
+            instance_id
+            and definition is not None
+            and definition.item_type == ARMOR_ITEM_TYPE
+            and definition.tier_type == TIER_TYPE_EXOTIC
+        ):
+            return instance_id
+    return None
+
+
+def _instances(raw: dict[str, Any]) -> Iterator[tuple[str, int]]:
+    """(instance id, item hash) for every instanced item across vault, character bags,
+    and equipped slots."""
+    buckets = [raw.get("profileInventory", {}).get("data", {})]
+    buckets += list(raw.get("characterInventories", {}).get("data", {}).values())
+    buckets += list(raw.get("characterEquipment", {}).get("data", {}).values())
+    for bucket in buckets:
+        for item in bucket.get("items", []):
+            instance_id = item.get("itemInstanceId")
+            if instance_id:
+                yield instance_id, item["itemHash"]
+
+
+def _live_stats(item_components: dict[str, Any], instance_id: str) -> StatBlock:
+    raw = (
+        item_components.get("stats", {}).get("data", {})
+        .get(instance_id, {}).get("stats", {})
+    )
+    return StatBlock.from_hash_values({int(h): s.get("value", 0) for h, s in raw.items()})
+
+
+def _energy_capacity(item_components: dict[str, Any], instance_id: str) -> int:
+    instance = item_components.get("instances", {}).get("data", {}).get(instance_id, {})
+    return int(instance.get("energy", {}).get("energyCapacity", 0) or 0)
+
+
+def _socketed_plug_hashes(item_components: dict[str, Any], instance_id: str) -> list[int]:
+    sockets = (
+        item_components.get("sockets", {}).get("data", {})
+        .get(instance_id, {}).get("sockets", [])
+    )
+    return [int(s["plugHash"]) for s in sockets if s.get("plugHash")]
+
+
+def _is_stat_mod(investment: dict[int, int]) -> bool:
+    """A general stat mod: +5 or +10 to exactly one stat, nothing else."""
+    nonzero = {h: v for h, v in investment.items() if v}
+    return len(nonzero) == 1 and next(iter(nonzero.values())) in _STAT_MOD_VALUES
+
+
+def _is_tuning(investment: dict[int, int]) -> bool:
+    """A tuning plug: a ±5 two-stat trade, or +1 to all six (balanced)."""
+    nonzero = {h: v for h, v in investment.items() if v}
+    if len(nonzero) == 2 and sorted(nonzero.values()) == [-5, 5]:
+        return True
+    return len(nonzero) == 6 and set(nonzero.values()) == {1}
+
+
+def _base_stats(
+    manifest: ManifestService, item_components: dict[str, Any], instance_id: str, live: StatBlock
+) -> StatBlock:
+    """Strip the swappable stat plugs (the current stat mod and tuning) off the live
+    stats, leaving the fixed base. Masterwork and the archetype roll don't match the
+    stat-mod/tuning shapes, so they're preserved."""
+    base = live
+    for plug_hash in _socketed_plug_hashes(item_components, instance_id):
+        definition = manifest.item(plug_hash)
+        if definition is None or not definition.investment_stats:
+            continue
+        if _is_stat_mod(definition.investment_stats) or _is_tuning(definition.investment_stats):
+            base = base - StatBlock.from_hash_values(definition.investment_stats)
+    return base
+
+
+def _reserved_energy(
+    manifest: ManifestService, item_components: dict[str, Any], instance_id: str
+) -> int:
+    """Energy the kept mods consume — everything socketed except the general stat mod,
+    whose socket the optimizer re-picks (tuning costs 0). What's left is free for a new
+    stat mod."""
+    reserved = 0
+    for plug_hash in _socketed_plug_hashes(item_components, instance_id):
+        definition = manifest.item(plug_hash)
+        if definition is None or _is_stat_mod(definition.investment_stats):
+            continue
+        reserved += definition.energy_cost
+    return reserved

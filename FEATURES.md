@@ -32,7 +32,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       `remove_all_items` (bulk), `inspect_item` (full per-roll perks + ids for
       precise targeting by instance_id); fuzzy name/perk/class matching;
       vault-/character-full handled
-- [ ] Equip single item
+- [x] Equip a SET (`BungieService.equip_items` → Bungie `EquipItems`, batched,
+      throttle-aware, audit-logged) — used by the stat optimizer to equip its result
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
 - [x] Surface planned multi-transfer actions to the user before executing
       (reports what moved after acting)
@@ -60,10 +61,18 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
   - [x] `constraints` — one-per-slot / ≤1-exotic + minimum-stat gates
   - [x] `scorer` — rank by stated priorities, then total
   - [x] `optimizer` — `StatOptimizationRequest` → enumerate + rank `BuildResult`s
+- [~] Live `ArmorPiece` adapter (`armor_adapter.py`) — profile now fetches item stats
+      (304) + instance energy (300); manifest carries plug `investmentStats`/energy;
+      `base` derived by structurally stripping the socketed stat mod/tuning. **Needs one
+      validation pass against real gear** (`scripts/probe_armor.py`): plug-shape
+      detection + the gear-tier source are the live unknowns.
+- [x] LLM tool + NL parsing → `StatOptimizationRequest` — `optimize_stats` tool wired
+      into the agent + prompt. Stat optimizer (not a build maker): locks the exotic the
+      user is CURRENTLY wearing automatically, re-stats the rest of their armor for the
+      requested stats ("optimize for 100 health and 100 grenade", "max super"), then
+      EQUIPS the best set on the guardian (transfer + batched equip). Stat mods are
+      reported for the user to socket manually (the API can't socket them).
 - [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
-- [ ] Live `ArmorPiece` adapter — fetch item stats (304) + instance energy (300) +
-      gear tier; derive `base` via `strip_to_base` from the equipped mod/tuning plugs
-- [ ] LLM tool + NL parsing → `StatOptimizationRequest` (the agent layer)
 - [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
 - [ ] LLM explanation layer for ranked results

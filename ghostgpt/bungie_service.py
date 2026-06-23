@@ -31,6 +31,8 @@ COMPONENT_PROFILE_INVENTORY = 102      # the vault
 COMPONENT_CHARACTERS = 200             # class, power, stats
 COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
 COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
+COMPONENT_ITEM_INSTANCES = 300         # per-instance energy capacity (build engine)
+COMPONENT_ITEM_STATS = 304             # per-instance final stats (build engine)
 COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
 COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
 COMPONENT_METRICS = 1100               # tracked metrics (e.g. Trials flawless count)
@@ -40,6 +42,8 @@ PROFILE_COMPONENTS = [
     COMPONENT_CHARACTERS,
     COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTER_EQUIPMENT,
+    COMPONENT_ITEM_INSTANCES,
+    COMPONENT_ITEM_STATS,
     COMPONENT_ITEM_SOCKETS,
     COMPONENT_ITEM_REUSABLE_PLUGS,
 ]
@@ -240,6 +244,21 @@ class BungieService:
         }
         await self._post("/Destiny2/Actions/Items/TransferItem/", body)
         self._audit.log("transfer_item", body)
+
+    async def equip_items(
+        self, instance_ids: list[str], character_id: str, membership_type: int
+    ) -> dict[str, Any]:
+        """Equip several items on a character in ONE call (Bungie EquipItems). The items
+        must already be on the character. Returns Bungie's per-item equip results so the
+        caller can see which succeeded. Audited like every other write."""
+        body = {
+            "itemIds": [int(i) for i in instance_ids],
+            "characterId": character_id,
+            "membershipType": membership_type,
+        }
+        result = await self._post("/Destiny2/Actions/Items/EquipItems/", body)
+        self._audit.log("equip_items", body)
+        return result if isinstance(result, dict) else {}
 
     async def pull_from_postmaster(
         self,

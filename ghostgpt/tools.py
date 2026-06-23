@@ -29,6 +29,17 @@ from typing import Any
 
 from langchain_core.tools import tool
 
+from ghostgpt.build_engine.armor_adapter import (
+    armor_pieces_from_profile,
+    equipped_exotic_armor,
+)
+from ghostgpt.build_engine.optimizer import (
+    BuildEngineError,
+    BuildResult,
+    StatOptimizationRequest,
+    optimize,
+)
+from ghostgpt.build_engine.stat_calculator import STAT_NAMES
 from ghostgpt.bungie_service import COMPONENT_CHARACTERS, COMPONENT_METRICS, BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.inventory import (
@@ -148,6 +159,61 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     """Best-effort match of a query to an item the Guardian owns (weapons and
     armor alike)."""
     return _fuzzy_resolve(query, [entry.name for entry in ctx.item_index.values()])
+
+
+# ── Stat-optimization parsing/formatting (build engine tool) ──────────────────
+
+
+def _parse_priorities(text: str) -> tuple[str, ...]:
+    """"health, grenade" → ("health", "grenade"). Unknown stats are dropped."""
+    out: list[str] = []
+    for token in text.replace(";", ",").split(","):
+        stat = token.strip().casefold()
+        if stat in STAT_NAMES and stat not in out:
+            out.append(stat)
+    return tuple(out)
+
+
+def _parse_minimums(text: str) -> dict[str, int]:
+    """"health:100, grenade:60" → {"health": 100, "grenade": 60}. Tolerates "health 100"
+    and bad tokens (skipped)."""
+    minimums: dict[str, int] = {}
+    for token in text.replace(";", ",").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        stat, _, value = token.replace("=", ":").partition(":")
+        if not value:
+            stat, _, value = token.rpartition(" ")
+        stat = stat.strip().casefold()
+        if stat in STAT_NAMES and value.strip().lstrip("-").isdigit():
+            minimums[stat] = int(value.strip())
+    return minimums
+
+
+def _format_equipped(
+    class_name: str,
+    locked_name: str,
+    build: BuildResult,
+    equipped: list[str],
+    problems: list[str],
+) -> str:
+    """Report the optimization plus what was actually equipped on the guardian."""
+    stats = build.stats.as_dict()
+    stat_str = ", ".join(f"{name} {stats[name]}" for name in STAT_NAMES)
+    mods = ", ".join(f"+{value} {stat}" for stat, value in build.mod_placements)
+    lines = [
+        f"Optimized your {class_name.title()} stats (kept {locked_name} equipped) and "
+        "equipped the best set I could build.",
+        f"Target stats: {stat_str} (total {build.stats.total()}).",
+        f"Equipped: {', '.join(equipped) if equipped else 'no changes were needed'}.",
+        # Equipping swaps the armor pieces; the stat mods still have to be socketed
+        # in-game to actually reach the target numbers (the API can't socket them).
+        f"Socket these stat mods to hit those numbers: {mods or 'none needed'}.",
+    ]
+    if problems:
+        lines.append("Couldn't fully apply: " + "; ".join(problems) + ".")
+    return "\n".join(lines)
 
 
 def _active_character(ctx: SessionContext) -> CharacterInfo | None:
@@ -287,6 +353,67 @@ async def _move_many(
                 return moved, failed, True
             failed.append(f"{entry.name}: {exc}")
     return moved, failed, False
+
+
+async def _equip_set(ctx: SessionContext, instance_ids: list[str], character_id: str) -> dict:
+    """Equip a set of items on a character in one EquipItems call, honoring Bungie
+    throttle requests with retry. Returns Bungie's equip result."""
+    for attempt in range(settings.transfer_max_retries + 1):
+        try:
+            return await ctx.service.equip_items(instance_ids, character_id, ctx.membership_type)
+        except BungieAPIError as exc:
+            if exc.is_throttled and attempt < settings.transfer_max_retries:
+                wait = max(exc.throttle_seconds, settings.transfer_delay_seconds) * (attempt + 1)
+                await asyncio.sleep(wait)
+                continue
+            raise
+    return {}
+
+
+async def _equip_build(
+    ctx: SessionContext, character_id: str, pieces: list[IndexedItem]
+) -> tuple[list[str], list[str]]:
+    """Bring `pieces` onto the character (paced, throttle-aware) and equip them as one
+    set. Returns (equipped names, problems). A piece that can't be moved (e.g. equipped
+    on another character, or no room) is reported and left out of the equip."""
+    problems: list[str] = []
+    paced = False
+    for entry in pieces:
+        if entry.location == character_id:
+            continue
+        if paced:
+            await asyncio.sleep(settings.transfer_delay_seconds)
+        paced = True
+        try:
+            await _relocate(ctx, entry, character_id)
+        except BungieAPIError as exc:
+            reason = "it's equipped elsewhere — equip a replacement there first" if (
+                "equip" in str(exc).casefold()
+            ) else ("no room on the character" if _is_no_room(exc) else str(exc))
+            problems.append(f"{entry.name}: {reason}")
+
+    on_char = [e for e in pieces if e.location == character_id]
+    if not on_char:
+        return [], problems
+    try:
+        result = await _equip_set(ctx, [e.instance_id for e in on_char], character_id)
+    except BungieAPIError as exc:
+        problems.append(f"couldn't equip the set: {exc}")
+        return [], problems
+
+    # EquipItems reports per-item status (1 = equipped); flag any that didn't take.
+    statuses = {
+        str(r.get("itemInstanceId")): r.get("equipStatus", 1)
+        for r in result.get("equipResults", [])
+    }
+    equipped: list[str] = []
+    for entry in on_char:
+        if statuses.get(entry.instance_id, 1) == 1:
+            entry.equipped = True
+            equipped.append(entry.name)
+        else:
+            problems.append(f"{entry.name}: Bungie wouldn't equip it (code {statuses[entry.instance_id]})")
+    return equipped, problems
 
 
 async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
@@ -1787,6 +1914,89 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             summary="\n".join(lines),
         ).model_dump_json()
 
+    @tool
+    async def optimize_stats(
+        priorities: str = "",
+        minimums: str = "",
+        character_class: str = "",
+    ) -> str:
+        """Re-optimize the STATS of the build the Guardian is CURRENTLY WEARING by
+        searching all their armor, then EQUIP the best set on the guardian. It keeps the
+        exotic they have equipped (their subclass and mods aren't armor, so they're
+        untouched). This is a stat optimizer, NOT a build maker: the user only says the
+        stats they want; the equipped exotic is detected automatically — never ask them
+        which exotic.
+
+        Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
+        super", "give me 100 health then melee". It moves the chosen legendaries onto the
+        guardian and equips them, then tells the user which stat mods to socket (the API
+        can't socket mods, so that step stays manual).
+
+        - `priorities`: stats to maximize, most important first, comma-separated
+          (e.g. "health, grenade"). The six stats: weapons, health, class, grenade,
+          super, melee.
+        - `minimums`: hard floors as "stat:value", comma-separated
+          (e.g. "health:100, grenade:60").
+        - `character_class`: titan/hunter/warlock; defaults to the current guardian.
+        """
+        raw = await refresh_profile(ctx)
+
+        if character_class.strip():
+            char = _resolve_class(ctx, character_class)
+            if char is None:
+                return f"No character matching '{character_class}'."
+        else:
+            char = _active_character(ctx)
+        if char is None:
+            return "I couldn't tell which guardian to optimize — name the class and try again."
+        class_name = char.class_name
+
+        pieces = armor_pieces_from_profile(raw, ctx.manifest, class_name)
+        if not pieces:
+            return (
+                f"I couldn't read your {class_name} armor stats. The optimizer needs "
+                "item-stat data — make sure the manifest is up to date and try again."
+            )
+
+        exotic_id = equipped_exotic_armor(raw, ctx.manifest, char.character_id)
+        if exotic_id is None:
+            return (
+                f"You don't have an exotic armor piece equipped on your {class_name}. "
+                "Equip the exotic you want to keep, then ask me to optimize your stats."
+            )
+        locked = next((p for p in pieces if p.instance_id == exotic_id), None)
+        if locked is None:
+            return "I couldn't read your equipped exotic's stats — try again in a moment."
+
+        try:
+            request = StatOptimizationRequest(
+                class_name=class_name,
+                locked_exotic_instance_id=locked.instance_id,
+                minimums=_parse_minimums(minimums),
+                priorities=_parse_priorities(priorities),
+                max_results=3,
+            )
+            results = optimize(request, pieces)
+        except BuildEngineError as exc:
+            return f"I couldn't run that optimization: {exc}"
+
+        if not results:
+            return (
+                f"No {class_name} set keeping {locked.name} equipped can hit those "
+                "minimums. Try loosening them or masterworking more armor."
+            )
+
+        # Auto-equip the optimizer's top pick on the guardian (transfer the pieces over,
+        # then equip them as a set — paced and throttle-aware to respect Bungie limits).
+        best = results[0]
+        entries = [
+            ctx.item_index[p.instance_id]
+            for p in best.pieces
+            if p.instance_id in ctx.item_index
+        ]
+        equipped, problems = await _equip_build(ctx, char.character_id, entries)
+        return _format_equipped(class_name, locked.name, best, equipped, problems)
+
     return [
         get_characters,
         search_item,
@@ -1810,4 +2020,5 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         nightfall_report,
         activity_report,
         rank_players,
+        optimize_stats,
     ]

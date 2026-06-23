@@ -10,11 +10,17 @@ Part of the service layer: nothing outside this module fetches manifest content.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from ghostgpt.build_engine.stat_calculator import STAT_HASHES
+
+# The six Armor 3.0 stat hashes — used to keep only armor-stat investment values when
+# stripping the manifest, so the build engine can read a plug's stat contribution.
+_ARMOR_STAT_HASHES: frozenset[int] = frozenset(STAT_HASHES.values())
 
 PLATFORM_URL = "https://www.bungie.net/Platform"
 CONTENT_URL = "https://www.bungie.net"
@@ -37,6 +43,11 @@ class ItemDef:
     tier_type: int
     class_type: int
     bucket_hash: int
+    # Armor-stat contribution of this item/plug ({stat hash: value}) and its energy
+    # cost — needed by the build engine to strip a piece's socketed stat mod/tuning back
+    # to its base and to fit new mods. Empty/0 for items without stat plugs.
+    investment_stats: dict[int, int] = field(default_factory=dict)
+    energy_cost: int = 0
 
 
 class ManifestService:
@@ -65,14 +76,16 @@ class ManifestService:
             ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
-        cache_file = self._cache_dir / f"items-{self._version}.json"
+        # `items2-` cache carries armor-stat investment + energy cost (for the build
+        # engine); the old `items-` cache lacked them, so it's a distinct file/version.
+        cache_file = self._cache_dir / f"items2-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
         else:
             print("Downloading Destiny item manifest (one-time per game update, ~150 MB)...")
             full = await self._get_json(client, CONTENT_URL + item_path)
             raw = _strip_items(full)
-            for old in self._cache_dir.glob("items-*.json"):
+            for old in (*self._cache_dir.glob("items-*.json"), *self._cache_dir.glob("items2-*.json")):
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
             print(f"Manifest cached ({len(raw)} items).")
@@ -84,6 +97,8 @@ class ManifestService:
                 tier_type=f[3],
                 class_type=f[4],
                 bucket_hash=f[5],
+                investment_stats={int(k): v for k, v in (f[6] if len(f) > 6 else {}).items()},
+                energy_cost=f[7] if len(f) > 7 else 0,
             )
             for h, f in raw.items()
         }
@@ -268,6 +283,16 @@ def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
         if not name:
             continue
         inventory = d.get("inventory", {})
+        # Armor-stat investment (e.g. a stat mod's +10 health, a tuning trade's ±5) keyed
+        # by stat hash, so the build engine can strip a piece back to its base roll.
+        investment: dict[str, int] = {}
+        for stat in d.get("investmentStats", []) or []:
+            stat_hash = stat.get("statTypeHash")
+            if stat_hash in _ARMOR_STAT_HASHES:
+                investment[str(stat_hash)] = investment.get(str(stat_hash), 0) + int(
+                    stat.get("value", 0)
+                )
+        energy_cost = (d.get("plug", {}) or {}).get("energyCost", {}).get("energyCost", 0)
         out[h] = [
             name,
             d.get("itemType", 0),
@@ -275,5 +300,7 @@ def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
             inventory.get("tierType", 0),
             d.get("classType", 3),
             inventory.get("bucketTypeHash", 0),
+            investment,
+            energy_cost,
         ]
     return out
