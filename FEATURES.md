@@ -50,14 +50,21 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] Loadout snapshot persistence
 
 ## Phase 4 — Build Generation
-- [ ] `BuildRequest` schema (Pydantic) produced by the LLM
-- [ ] Deterministic build engine (no LLM dependency):
-  - [ ] `armor_search` — filter/rank armor from inventory
-  - [ ] `stat_calculator` — Armor 3.0 stats (six stats, archetypes, masterwork, tuning)
-  - [ ] `mod_allocator` — assign mods within energy limits
-  - [ ] `constraints` — enforce mod/armor rules
-  - [ ] `scorer` — score a complete build
-  - [ ] `optimizer` — enumerate + rank candidate builds
+- [~] Deterministic build engine (no LLM dependency) — **re-stat slice done**: keep a
+      build's exotic/subclass/mods, search all owned armor for the best stat
+      distribution (DIM-style). Pure, REPL-/test-able (`tests/test_build_engine.py`):
+  - [x] `stat_calculator` — Armor 3.0 stat math (six stats, mods, tuning, base strip)
+  - [x] `armor` — `ArmorPiece` model (slot, exotic, base, gear tier, energy)
+  - [x] `armor_search` — filter to class/slot, pin the exotic, Pareto-prune each slot
+  - [x] `mod_allocator` — place one stat mod per piece: cover minimums, then priority
+  - [x] `constraints` — one-per-slot / ≤1-exotic + minimum-stat gates
+  - [x] `scorer` — rank by stated priorities, then total
+  - [x] `optimizer` — `StatOptimizationRequest` → enumerate + rank `BuildResult`s
+- [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
+- [ ] Live `ArmorPiece` adapter — fetch item stats (304) + instance energy (300) +
+      gear tier; derive `base` via `strip_to_base` from the equipped mod/tuning plugs
+- [ ] LLM tool + NL parsing → `StatOptimizationRequest` (the agent layer)
+- [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
 - [ ] LLM explanation layer for ranked results
 - [ ] End-to-end: natural language prompt → full equipment automation
