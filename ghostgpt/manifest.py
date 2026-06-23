@@ -121,45 +121,7 @@ class ManifestService:
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
 
-        names: dict[int, str] = {}
-        grandmasters: dict[str, set[int]] = {}
-        # Group every version of an activity under its family name, remembering whether
-        # ANY version was tagged raid or dungeon. Bungie's manifest mis-tags some
-        # versions of a few activities — Crota's End "Normal"/"Legend" carry the dungeon
-        # mode instead of raid — which would split one activity across both maps and drop
-        # clears earned on the mis-tagged version. So a family's kind is decided once for
-        # all its hashes (below), not per hash.
-        families: dict[str, dict[str, Any]] = {}
-        for h, (name, is_raid, is_dungeon) in raw.items():
-            activity_hash = int(h)
-            names[activity_hash] = name
-            # Grandmaster endgame: legacy GM Nightfalls AND the current GM Conquests that
-            # replaced them in The Edge of Fate (both carry "Grandmaster"). Detected by
-            # name, so the live manifest keeps this current as content rotates.
-            if _is_grandmaster_nightfall(name):
-                grandmasters.setdefault(_clean_gm_name(name), set()).add(activity_hash)
-            if not (is_raid or is_dungeon):
-                continue
-            family = _clean_activity_family_name(name)
-            fam = families.setdefault(
-                family, {"hashes": set(), "raid": False, "dungeon": False}
-            )
-            fam["hashes"].add(activity_hash)
-            if is_raid:
-                fam["raid"] = True
-            if is_dungeon:
-                fam["dungeon"] = True
-
-        # Resolve each family to a single kind: any raid tag wins (mode 4 is never set on
-        # a real dungeon), so every version of a mis-tagged raid is counted as a raid.
-        raids: dict[str, set[int]] = {}
-        dungeons: dict[str, set[int]] = {}
-        for family, fam in families.items():
-            if fam["raid"]:
-                raids[family] = fam["hashes"]
-            elif fam["dungeon"]:
-                dungeons[family] = fam["hashes"]
-        return names, raids, dungeons, grandmasters
+        return _group_activities(raw)
 
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
@@ -231,6 +193,71 @@ def _clean_gm_name(name: str) -> str:
         tail = base.split(":", 1)[1].strip()
         base = "Grandmaster Nightfall" if tail.casefold() == "grandmaster" else tail
     return base.strip() or name.strip()
+
+
+# Bungie's manifest doesn't set the dungeon mode on some newer dungeons (Vesper's
+# Host, Sundered Doctrine, ...), so mode detection alone misses them entirely — unlike
+# Crota's End, none of their versions carry any raid/dungeon tag. This curated set of
+# dungeon family names is a reliable supplement: a family named here is treated as a
+# dungeon even when its activityModeTypes omit it. Add new dungeons as they ship.
+_KNOWN_DUNGEONS: frozenset[str] = frozenset({
+    "The Shattered Throne",
+    "Pit of Heresy",
+    "Prophecy",
+    "Grasp of Avarice",
+    "Duality",
+    "Spire of the Watcher",
+    "Ghosts of the Deep",
+    "Warlord's Ruin",
+    "Vesper's Host",
+    "Sundered Doctrine",
+})
+
+
+def _group_activities(
+    raw: dict[str, list[Any]],
+) -> tuple[dict[int, str], dict[str, set[int]], dict[str, set[int]], dict[str, set[int]]]:
+    """Turn raw `hash -> [name, is_raid, is_dungeon]` into the lookup maps used for clear
+    reporting: every hash's name, plus raid / dungeon / Grandmaster family maps
+    (name -> hashes).
+
+    A family's raid-vs-dungeon kind is decided ONCE for all its versions, not per hash.
+    Bungie's manifest mis-tags some versions of a few activities — Crota's End
+    "Normal"/"Legend" carry the dungeon mode instead of raid — which, grouped per hash,
+    would split one activity across both maps and drop the clears earned on the mis-tagged
+    version. Any raid tag wins (mode 4 is never set on a real dungeon), so every version
+    of a mis-tagged raid is still counted as that raid. Newer dungeons carry no mode tag
+    at all, so `_KNOWN_DUNGEONS` supplements detection for those by family name."""
+    names: dict[int, str] = {}
+    grandmasters: dict[str, set[int]] = {}
+    families: dict[str, dict[str, Any]] = {}
+    for h, (name, is_raid, is_dungeon) in raw.items():
+        activity_hash = int(h)
+        names[activity_hash] = name
+        # Grandmaster endgame: legacy GM Nightfalls AND the current GM Conquests that
+        # replaced them in The Edge of Fate (both carry "Grandmaster"). Detected by name,
+        # so the live manifest keeps this current as content rotates.
+        if _is_grandmaster_nightfall(name):
+            grandmasters.setdefault(_clean_gm_name(name), set()).add(activity_hash)
+        family = _clean_activity_family_name(name)
+        known_dungeon = family in _KNOWN_DUNGEONS
+        if not (is_raid or is_dungeon or known_dungeon):
+            continue
+        fam = families.setdefault(family, {"hashes": set(), "raid": False, "dungeon": False})
+        fam["hashes"].add(activity_hash)
+        if is_raid:
+            fam["raid"] = True
+        if is_dungeon or known_dungeon:
+            fam["dungeon"] = True
+
+    raids: dict[str, set[int]] = {}
+    dungeons: dict[str, set[int]] = {}
+    for family, fam in families.items():
+        if fam["raid"]:
+            raids[family] = fam["hashes"]
+        elif fam["dungeon"]:
+            dungeons[family] = fam["hashes"]
+    return names, raids, dungeons, grandmasters
 
 
 def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
