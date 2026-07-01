@@ -5,13 +5,16 @@ the locked piece, other slots legendaries only — a build has at most one exoti
 prune each slot to its Pareto frontier so the optimizer enumerates a few strong pieces
 per slot instead of the whole vault. Pure; no I/O, no LLM.
 
-Pruning compares pieces on what the optimizer can actually use: the six base stats and
-the strongest stat mod the piece's spare energy can host. A piece beaten on every one
-of those by another in the same slot can never produce a better build, so it's dropped.
+Pruning is REQUEST-AWARE: it compares pieces only on what the current request can use —
+the stats being targeted, the total (the ranking tie-break), and the strongest stat mod
+the piece's spare energy can host. A piece beaten on all of those by another in the same
+slot can never produce a better build for THIS request, so it's dropped. Comparing on
+just the targeted stats (instead of all six) collapses the frontier dramatically for a
+focused ask like "max super" — which is what keeps the search from blowing up.
 """
 
 from ghostgpt.build_engine.armor import ARMOR_SLOTS, ArmorPiece
-from ghostgpt.build_engine.stat_calculator import STAT_NAMES, best_affordable_mod
+from ghostgpt.build_engine.stat_calculator import best_affordable_mod
 
 
 def _mod_capability(piece: ArmorPiece) -> int:
@@ -21,15 +24,22 @@ def _mod_capability(piece: ArmorPiece) -> int:
     return mod[0] if mod else 0
 
 
-def _profile(piece: ArmorPiece) -> tuple[int, ...]:
-    return tuple(piece.base.get(s) for s in STAT_NAMES) + (_mod_capability(piece),)
+def _profile(piece: ArmorPiece, relevant_stats: tuple[str, ...]) -> tuple[int, ...]:
+    """The dimensions that decide ranking for this request: each targeted stat, the
+    total (the scorer's tie-break), and mod capability."""
+    return (
+        tuple(piece.base.get(s) for s in relevant_stats)
+        + (piece.base.total(), _mod_capability(piece))
+    )
 
 
-def prune_dominated(pieces: list[ArmorPiece]) -> list[ArmorPiece]:
-    """Keep the Pareto frontier: drop any piece another piece beats-or-ties on every
-    base stat AND mod capability while strictly beating it on at least one. One
-    representative of each identical profile is kept."""
-    profiles = [(_profile(p), p) for p in pieces]
+def prune_dominated(
+    pieces: list[ArmorPiece], relevant_stats: tuple[str, ...] = ()
+) -> list[ArmorPiece]:
+    """Keep the Pareto frontier over the request-relevant dimensions: drop any piece
+    another beats-or-ties on every dimension while strictly beating it on at least one.
+    One representative of each identical profile is kept."""
+    profiles = [(_profile(p, relevant_stats), p) for p in pieces]
     kept: list[ArmorPiece] = []
     for i, (vec, piece) in enumerate(profiles):
         dominated = any(
@@ -47,10 +57,14 @@ def prune_dominated(pieces: list[ArmorPiece]) -> list[ArmorPiece]:
 
 
 def candidates_by_slot(
-    pieces: list[ArmorPiece], class_name: str, locked_exotic: ArmorPiece
+    pieces: list[ArmorPiece],
+    class_name: str,
+    locked_exotic: ArmorPiece,
+    relevant_stats: tuple[str, ...] = (),
 ) -> dict[str, list[ArmorPiece]]:
     """Per-slot candidate lists for the class: the locked exotic alone fills its slot;
-    every other slot gets that class's non-exotic pieces, Pareto-pruned."""
+    every other slot gets that class's non-exotic pieces, Pareto-pruned over the stats
+    the request targets."""
     by_slot: dict[str, list[ArmorPiece]] = {slot: [] for slot in ARMOR_SLOTS}
     for piece in pieces:
         if piece.class_name == class_name and piece.slot in by_slot:
@@ -61,5 +75,6 @@ def candidates_by_slot(
         if slot == locked_exotic.slot:
             result[slot] = [locked_exotic]
         else:
-            result[slot] = prune_dominated([p for p in by_slot[slot] if not p.is_exotic])
+            legendaries = [p for p in by_slot[slot] if not p.is_exotic]
+            result[slot] = prune_dominated(legendaries, relevant_stats)
     return result

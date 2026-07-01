@@ -71,11 +71,13 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       into the agent + prompt. Stat optimizer (not a build maker): locks the exotic the
       user is CURRENTLY wearing automatically, re-stats the rest of their armor for the
       requested stats ("optimize for 100 health and 100 grenade", "max super"), EQUIPS
-      the best set on the guardian (transfer + batched equip), AND sockets the chosen
-      stat mods via InsertSocketPlugFree (`BungieService.insert_socket_plug_free` +
-      `build_engine/mods.py`) — verified against live gear; the AdvancedWriteActions gate
-      turned out NOT to apply. Socket writes are slow, so inserts use a long timeout and
-      verify-by-re-read. TODO: carry over existing functional mods onto swapped-in pieces.
+      the best set on the guardian (transfer + batched equip), sockets the chosen stat
+      mods via InsertSocketPlugFree (`BungieService.insert_socket_plug_free` +
+      `build_engine/mods.py`), AND carries the old build's functional mods onto the
+      swapped-in pieces (`_carry_over_mods` / `functional_mods_in_sockets`) — verified
+      against live gear; the AdvancedWriteActions gate turned out NOT to apply. Socket
+      writes are slow, so inserts use a long timeout and verify-by-re-read. TODO: Tier-5
+      tuning; feed per-piece reserved energy through so over-energy inserts are avoided.
 - [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
 - [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)

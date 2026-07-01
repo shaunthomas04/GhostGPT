@@ -97,13 +97,22 @@ def test_is_valid_set_requires_one_per_slot_and_at_most_one_exotic() -> None:
 def test_prune_drops_strictly_dominated_pieces() -> None:
     strong = piece("arms", "strong", health=20, grenade=20)
     weak = piece("arms", "weak", health=10, grenade=10)
-    assert prune_dominated([strong, weak]) == [strong]
+    assert prune_dominated([strong, weak], ("health", "grenade")) == [strong]
 
 
 def test_prune_keeps_pareto_tradeoffs() -> None:
     a = piece("arms", "a", health=20, grenade=5)
     b = piece("arms", "b", health=5, grenade=20)
-    assert set(prune_dominated([a, b])) == {a, b}
+    # A trade-off only when BOTH stats are relevant; on total alone they're equivalent.
+    assert set(prune_dominated([a, b], ("health", "grenade"))) == {a, b}
+
+
+def test_prune_is_tighter_when_only_one_stat_is_targeted() -> None:
+    # Same two trade-off pieces, but the request only targets health → the higher-health
+    # one dominates (both have the same total), so the frontier collapses.
+    a = piece("arms", "a", health=20, grenade=5)
+    b = piece("arms", "b", health=5, grenade=20)
+    assert prune_dominated([a, b], ("health",)) == [a]
 
 
 def test_candidates_pin_exotic_and_drop_wrong_class_and_extra_exotics() -> None:
@@ -162,6 +171,26 @@ def test_optimize_ranks_the_set_that_gets_closer_to_the_target_first() -> None:
     req = StatOptimizationRequest("titan", "exo", targets=(("health", 200),))
     results = optimize(req, inv)
     assert results[0].pieces[2].instance_id == "high"
+
+
+def test_optimize_handles_a_huge_inventory_without_erroring() -> None:
+    # The regression: a big, diverse vault used to blow past the combination cap and
+    # error. Now request-aware pruning + the top-K trim keep it tractable.
+    import random
+
+    rng = random.Random(0)
+    inv = [piece("chest", "exo", exotic=True, super=20)]
+    for slot in ("helmet", "arms", "legs", "class"):
+        for i in range(60):
+            inv.append(piece(
+                slot, f"{slot}{i}",
+                super=rng.randint(0, 30), health=rng.randint(0, 30),
+                grenade=rng.randint(0, 30), melee=rng.randint(0, 30),
+            ))
+    req = StatOptimizationRequest("titan", "exo", targets=(("super", 200),))
+    results = optimize(req, inv)  # must not raise
+    assert results
+    assert any(p.instance_id == "exo" for p in results[0].pieces)
 
 
 def test_optimize_rejects_a_non_exotic_or_missing_lock() -> None:

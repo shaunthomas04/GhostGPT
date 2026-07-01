@@ -1,11 +1,17 @@
 """Tests for the engine→Bungie mod bridge: resolving stat-mod plug hashes and finding
 the stat-mod socket. Offline, over a stub manifest."""
 
-from ghostgpt.build_engine.mods import stat_mod_plug_hashes, stat_mod_socket_index
+from ghostgpt.build_engine.mods import (
+    functional_mods_in_sockets,
+    is_functional_mod,
+    stat_mod_plug_hashes,
+    stat_mod_socket_index,
+)
 from ghostgpt.build_engine.stat_calculator import STAT_HASHES
 from ghostgpt.manifest import ItemDef
 
 H, G = STAT_HASHES["health"], STAT_HASHES["grenade"]
+W = STAT_HASHES["weapons"]
 
 
 class StubManifest:
@@ -49,6 +55,44 @@ def test_stat_mod_socket_index_finds_the_stat_socket() -> None:
     assert stat_mod_socket_index(sockets, manifest) == 1
 
 
-def test_stat_mod_socket_index_returns_none_when_absent() -> None:
-    sockets = [{"plugHash": 999}, {"plugHash": 0}]
-    assert stat_mod_socket_index(sockets, _manifest()) is None
+def test_stat_mod_socket_index_falls_back_to_socket_zero() -> None:
+    # No stat mod currently socketed (e.g. a fresh vault piece) → default to socket 0,
+    # the general mod socket on every Armor 3.0 piece.
+    assert stat_mod_socket_index([{"plugHash": 999}, {"plugHash": 0}], _manifest()) == 0
+    # A truly socketless item has nothing to target.
+    assert stat_mod_socket_index([], _manifest()) is None
+
+
+# ── functional-mod carryover ──────────────────────────────────────────────────
+
+
+def _carry_manifest() -> StubManifest:
+    return StubManifest({
+        1: ItemDef("Heavy Ammo Finder", 19, "Helmet Mod", 4, 3, 0, {}, 1),      # functional
+        2: ItemDef("Font of Wisdom", 19, "General Armor Mod", 4, 3, 0, {}, 4),  # functional
+        3: _mod("Major Health Mod", H, 10),                                     # stat mod (skip)
+        4: ItemDef("Tuning", 19, "Tuning", 4, 3, 0, {W: 5, G: -5}, 0),          # tuning (skip)
+        5: ItemDef("Chroma Rush Shader", 19, "Shader", 4, 3, 0, {}, 0),         # cosmetic (0 energy, skip)
+        6: ItemDef("Empty Mod Socket", 19, "Armor Mod", 4, 3, 0, {}, 0),        # empty (0 energy, skip)
+    })
+
+
+def test_is_functional_mod_only_accepts_energy_costing_gameplay_mods() -> None:
+    m = _carry_manifest()
+    assert is_functional_mod(m.item(1))       # finder
+    assert is_functional_mod(m.item(2))       # font
+    assert not is_functional_mod(m.item(3))   # stat mod — optimizer's job
+    assert not is_functional_mod(m.item(4))   # tuning
+    assert not is_functional_mod(m.item(5))   # shader (0 energy)
+    assert not is_functional_mod(m.item(6))   # empty socket (0 energy)
+
+
+def test_functional_mods_in_sockets_returns_index_and_plug() -> None:
+    sockets = [
+        {"plugHash": 3},   # stat mod — skipped
+        {"plugHash": 1},   # finder → carry
+        {"plugHash": 5},   # shader — skipped
+        {"plugHash": 2},   # font → carry
+        {"plugHash": 0},   # empty
+    ]
+    assert functional_mods_in_sockets(sockets, _carry_manifest()) == [(1, 1), (3, 2)]

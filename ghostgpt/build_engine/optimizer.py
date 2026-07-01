@@ -36,14 +36,38 @@ from ghostgpt.build_engine.stat_calculator import (
     best_affordable_mod,
 )
 
-# Safety valve: with Pareto pruning the search is normally tiny (a handful of pieces
-# per slot), but guard against a pathological inventory rather than hang a chat turn.
+# Safety valve: request-aware Pareto pruning normally leaves a handful of pieces per
+# slot, but if a big, diverse inventory still multiplies past this, we trim each slot to
+# its most promising pieces rather than hang a chat turn (or error).
 MAX_COMBINATIONS = 2_000_000
 
 
 class BuildEngineError(ValueError):
     """A request the engine can't satisfy structurally (bad class, exotic not found, …).
     Distinct from an empty result list, which just means no armor filled some slot."""
+
+
+def _cap_search_space(
+    slot_lists: list[list[ArmorPiece]], targets: tuple[StatTarget, ...]
+) -> list[list[ArmorPiece]]:
+    """Ensure the combinations stay under MAX_COMBINATIONS. If the Pareto-pruned lists
+    still multiply past the cap, keep only the top pieces per slot by relevance (targeted
+    stats, then total) — a graceful degradation, since the frontier is already pruned so
+    the trimmed pieces are the least promising for this request."""
+    if prod(len(options) for options in slot_lists) <= MAX_COMBINATIONS:
+        return slot_lists
+    free = [i for i, options in enumerate(slot_lists) if len(options) > 1]
+    if not free:
+        return slot_lists
+    per_slot = max(1, int(MAX_COMBINATIONS ** (1 / len(free))))
+
+    def relevance(piece: ArmorPiece) -> tuple[int, int]:
+        return (sum(piece.base.get(stat) for stat, _ in targets), piece.base.total())
+
+    capped = list(slot_lists)
+    for i in free:
+        capped[i] = sorted(slot_lists[i], key=relevance, reverse=True)[:per_slot]
+    return capped
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,17 +142,16 @@ def optimize(
             f"{locked.name!r} is a {locked.class_name} item, not {request.class_name}"
         )
 
-    by_slot = candidates_by_slot(pieces, request.class_name, locked)
+    # Prune each slot over only the stats this request targets — a focused ask (e.g.
+    # "max super") collapses to a few candidates per slot, which is what keeps the search
+    # tractable no matter how large the vault is.
+    relevant = tuple(dict.fromkeys(stat for stat, _ in request.targets))
+    by_slot = candidates_by_slot(pieces, request.class_name, locked, relevant)
     slot_lists = [by_slot[slot] for slot in ARMOR_SLOTS]
     if any(not options for options in slot_lists):
         return []  # a slot has no usable piece → can't assemble a set
 
-    combos = prod(len(options) for options in slot_lists)
-    if combos > MAX_COMBINATIONS:
-        raise BuildEngineError(
-            f"{combos:,} combinations exceeds the {MAX_COMBINATIONS:,} cap — "
-            "masterwork more armor to narrow the search"
-        )
+    slot_lists = _cap_search_space(slot_lists, request.targets)
 
     results: list[BuildResult] = []
     for combo in product(*slot_lists):

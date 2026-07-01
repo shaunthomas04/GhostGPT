@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ghostgpt.build_engine.armor_adapter import _is_stat_mod
+from ghostgpt.build_engine.armor_adapter import _is_stat_mod, _is_tuning
 from ghostgpt.build_engine.stat_calculator import STAT_HASH_TO_NAME
 
 if TYPE_CHECKING:
-    from ghostgpt.manifest import ManifestService
+    from ghostgpt.manifest import ItemDef, ManifestService
+
+_MOD_ITEM_TYPE = 19  # DestinyItemType.Mod
 
 
 def _stat_and_value(investment: dict[int, int]) -> tuple[str, int] | None:
@@ -45,8 +47,11 @@ def stat_mod_plug_hashes(manifest: ManifestService) -> dict[tuple[str, int], int
 def stat_mod_socket_index(
     instance_sockets: list[dict[str, Any]], manifest: ManifestService
 ) -> int | None:
-    """The index of the general stat-mod socket on an item — the socket whose currently
-    socketed plug is a stat mod — or None if it can't be identified from current plugs."""
+    """The index of the general stat-mod socket on an item. Preferably the socket that
+    currently holds a stat mod; otherwise socket 0, which in Armor 3.0 is the general mod
+    socket on every armor piece (so this still finds it when the socket is empty — e.g. a
+    fresh vault piece). None only when the item has no sockets at all. A wrong guess just
+    gets rejected harmlessly at insert time."""
     for index, socket in enumerate(instance_sockets):
         plug_hash = socket.get("plugHash")
         if not plug_hash:
@@ -54,4 +59,33 @@ def stat_mod_socket_index(
         definition = manifest.item(plug_hash)
         if definition is not None and _is_stat_mod(definition.investment_stats):
             return index
-    return None
+    return 0 if instance_sockets else None
+
+
+def is_functional_mod(definition: "ItemDef") -> bool:
+    """True for a gameplay armor mod worth carrying over to a swapped-in piece — a Mod
+    that costs energy and is neither a stat mod (the optimizer sets those) nor tuning.
+    Cosmetics (shaders/ornaments) and the masterwork socket cost 0 energy or aren't mods,
+    so they're excluded; anything mis-included is rejected harmlessly at insert time."""
+    return (
+        definition.item_type == _MOD_ITEM_TYPE
+        and definition.energy_cost > 0
+        and not _is_stat_mod(definition.investment_stats)
+        and not _is_tuning(definition.investment_stats)
+    )
+
+
+def functional_mods_in_sockets(
+    instance_sockets: list[dict[str, Any]], manifest: ManifestService
+) -> list[tuple[int, int]]:
+    """(socket index, plug hash) for every functional armor mod currently socketed on an
+    item — the set to replay onto the piece replacing it."""
+    out: list[tuple[int, int]] = []
+    for index, socket in enumerate(instance_sockets):
+        plug_hash = socket.get("plugHash")
+        if not plug_hash:
+            continue
+        definition = manifest.item(plug_hash)
+        if definition is not None and is_functional_mod(definition):
+            out.append((index, plug_hash))
+    return out
