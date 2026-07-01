@@ -24,11 +24,11 @@ Node mapping (CLAUDE.md):
 
 import asyncio
 import difflib
-import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 from ghostgpt.build_engine.armor_adapter import (
     armor_pieces_from_profile,
@@ -171,26 +171,30 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
 # ── Stat-optimization parsing/formatting (build engine tool) ──────────────────
 
 
-def _parse_targets(text: str) -> tuple[tuple[str, int], ...]:
-    """Parse the LLM's ordered stat goals — a JSON array of {"stat","value"} objects —
-    into ((stat, value), ...). Order is preserved (it's the priority order). Unknown
-    stats and malformed entries are skipped; a bare "" yields no targets."""
-    if not text.strip():
-        return ()
-    try:
-        data = json.loads(text)
-    except (ValueError, TypeError):
-        return ()
-    if not isinstance(data, list):
-        return ()
+# The six Armor 3.0 stats as a literal, so the LLM's tool-call is schema-constrained to
+# valid names (this list must match STAT_NAMES).
+StatName = Literal["weapons", "health", "class", "grenade", "super", "melee"]
+
+
+class StatGoal(BaseModel):
+    """One ordered stat goal for optimize_stats: reach `value` on `stat`."""
+
+    stat: StatName = Field(description="Which of the six armor stats to aim for.")
+    value: int = Field(ge=0, le=200, description="Goal value to reach; use 200 to maximize.")
+
+
+def _goal_pairs(targets: "list[StatGoal] | None") -> tuple[tuple[str, int], ...]:
+    """Normalize the tool's structured targets to the engine's ((stat, value), ...),
+    preserving priority order. Tolerates plain dicts as well as StatGoal instances."""
     out: list[tuple[str, int]] = []
-    for entry in data:
-        if not isinstance(entry, dict):
-            continue
-        stat = str(entry.get("stat", "")).strip().casefold()
-        value = entry.get("value")
-        if stat in STAT_NAMES and isinstance(value, (int, float)) and not isinstance(value, bool):
-            out.append((stat, max(0, int(value))))
+    for goal in targets or []:
+        if isinstance(goal, StatGoal):
+            out.append((goal.stat, goal.value))
+        elif isinstance(goal, dict):
+            stat = str(goal.get("stat", "")).strip().casefold()
+            value = goal.get("value")
+            if stat in STAT_NAMES and isinstance(value, (int, float)) and not isinstance(value, bool):
+                out.append((stat, max(0, min(200, int(value)))))
     return tuple(out)
 
 
@@ -2007,7 +2011,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ).model_dump_json()
 
     @tool
-    async def optimize_stats(targets: str = "", character_class: str = "") -> str:
+    async def optimize_stats(
+        targets: list[StatGoal], character_class: str = ""
+    ) -> str:
         """Re-optimize the STATS of the build the Guardian is CURRENTLY WEARING by
         searching all their armor, then EQUIP the best set on the guardian. It keeps the
         exotic they have equipped (their subclass and mods aren't armor, so they're
@@ -2020,14 +2026,13 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         guardian, equips them, AND sockets the stat mods needed to hit the target — so the
         guardian is build-ready. (Socket writes are slow, so this can take a moment.)
 
-        - `targets`: a JSON array of the stats to aim for, IN PRIORITY ORDER (most
-          important first), each an object {"stat": <name>, "value": <goal>}. The engine
-          gets each stat as close to its goal as it can, in order. To MAXIMIZE a stat,
-          aim high (value 200). The six stats: weapons, health, class, grenade, super,
-          melee. Examples:
-            "100 health, then grenade"      -> [{"stat":"health","value":100},{"stat":"grenade","value":200}]
-            "100 health and 100 grenade"    -> [{"stat":"health","value":100},{"stat":"grenade","value":100}]
-            "max super"                     -> [{"stat":"super","value":200}]
+        - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
+          goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a
+          `value` to reach. The engine gets each stat as close to its goal as it can, in
+          order. To MAXIMIZE a stat, set value 200. Map the user's words like this:
+            "100 health, then grenade"   -> [{stat:health,value:100}, {stat:grenade,value:200}]
+            "100 health and 100 grenade" -> [{stat:health,value:100}, {stat:grenade,value:100}]
+            "max super"                  -> [{stat:super,value:200}]
         - `character_class`: titan/hunter/warlock; defaults to the current guardian.
         """
         raw = await refresh_profile(ctx)
@@ -2063,7 +2068,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             request = StatOptimizationRequest(
                 class_name=class_name,
                 locked_exotic_instance_id=locked.instance_id,
-                targets=_parse_targets(targets),
+                targets=_goal_pairs(targets),
                 max_results=3,
             )
             results = optimize(request, pieces)

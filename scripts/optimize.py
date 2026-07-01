@@ -13,7 +13,6 @@ REPL snippet from the walkthrough instead.
 """
 
 import asyncio
-import json
 import sys
 
 from ghostgpt.audit import JsonlAuditLogger
@@ -29,9 +28,9 @@ async def main() -> None:
     character_class = sys.argv[1] if len(sys.argv) > 1 else "hunter"
     pairs = sys.argv[2:] or ["health:100", "melee:100"]
     try:
-        targets = json.dumps(
-            [{"stat": p.split(":")[0], "value": int(p.split(":")[1])} for p in pairs]
-        )
+        targets = [
+            {"stat": p.split(":")[0], "value": int(p.split(":")[1])} for p in pairs
+        ]
     except (ValueError, IndexError):
         print('Goals must look like "stat:value", e.g. health:100 melee:100')
         return
