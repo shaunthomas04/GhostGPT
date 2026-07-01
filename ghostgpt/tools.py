@@ -24,6 +24,7 @@ Node mapping (CLAUDE.md):
 
 import asyncio
 import difflib
+import json
 import re
 from typing import Any
 
@@ -39,8 +40,14 @@ from ghostgpt.build_engine.optimizer import (
     StatOptimizationRequest,
     optimize,
 )
-from ghostgpt.build_engine.stat_calculator import STAT_NAMES
-from ghostgpt.bungie_service import COMPONENT_CHARACTERS, COMPONENT_METRICS, BungieAPIError
+from ghostgpt.build_engine.mods import stat_mod_plug_hashes, stat_mod_socket_index
+from ghostgpt.build_engine.stat_calculator import STAT_NAMES, best_affordable_mod
+from ghostgpt.bungie_service import (
+    COMPONENT_CHARACTERS,
+    COMPONENT_ITEM_SOCKETS,
+    COMPONENT_METRICS,
+    BungieAPIError,
+)
 from ghostgpt.config import settings
 from ghostgpt.inventory import (
     VAULT,
@@ -164,31 +171,27 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
 # ── Stat-optimization parsing/formatting (build engine tool) ──────────────────
 
 
-def _parse_priorities(text: str) -> tuple[str, ...]:
-    """"health, grenade" → ("health", "grenade"). Unknown stats are dropped."""
-    out: list[str] = []
-    for token in text.replace(";", ",").split(","):
-        stat = token.strip().casefold()
-        if stat in STAT_NAMES and stat not in out:
-            out.append(stat)
-    return tuple(out)
-
-
-def _parse_minimums(text: str) -> dict[str, int]:
-    """"health:100, grenade:60" → {"health": 100, "grenade": 60}. Tolerates "health 100"
-    and bad tokens (skipped)."""
-    minimums: dict[str, int] = {}
-    for token in text.replace(";", ",").split(","):
-        token = token.strip()
-        if not token:
+def _parse_targets(text: str) -> tuple[tuple[str, int], ...]:
+    """Parse the LLM's ordered stat goals — a JSON array of {"stat","value"} objects —
+    into ((stat, value), ...). Order is preserved (it's the priority order). Unknown
+    stats and malformed entries are skipped; a bare "" yields no targets."""
+    if not text.strip():
+        return ()
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(data, list):
+        return ()
+    out: list[tuple[str, int]] = []
+    for entry in data:
+        if not isinstance(entry, dict):
             continue
-        stat, _, value = token.replace("=", ":").partition(":")
-        if not value:
-            stat, _, value = token.rpartition(" ")
-        stat = stat.strip().casefold()
-        if stat in STAT_NAMES and value.strip().lstrip("-").isdigit():
-            minimums[stat] = int(value.strip())
-    return minimums
+        stat = str(entry.get("stat", "")).strip().casefold()
+        value = entry.get("value")
+        if stat in STAT_NAMES and isinstance(value, (int, float)) and not isinstance(value, bool):
+            out.append((stat, max(0, int(value))))
+    return tuple(out)
 
 
 def _format_equipped(
@@ -197,22 +200,22 @@ def _format_equipped(
     build: BuildResult,
     equipped: list[str],
     problems: list[str],
+    mods_applied: list[str],
+    mod_problems: list[str],
 ) -> str:
-    """Report the optimization plus what was actually equipped on the guardian."""
+    """Report the optimization plus what was equipped and socketed on the guardian."""
     stats = build.stats.as_dict()
     stat_str = ", ".join(f"{name} {stats[name]}" for name in STAT_NAMES)
-    mods = ", ".join(f"+{value} {stat}" for stat, value in build.mod_placements)
     lines = [
-        f"Optimized your {class_name.title()} stats (kept {locked_name} equipped) and "
-        "equipped the best set I could build.",
+        f"Optimized your {class_name.title()} stats (kept {locked_name} equipped), "
+        "equipped the best set, and socketed the stat mods.",
         f"Target stats: {stat_str} (total {build.stats.total()}).",
-        f"Equipped: {', '.join(equipped) if equipped else 'no changes were needed'}.",
-        # Equipping swaps the armor pieces; the stat mods still have to be socketed
-        # in-game to actually reach the target numbers (the API can't socket them).
-        f"Socket these stat mods to hit those numbers: {mods or 'none needed'}.",
+        f"Equipped: {', '.join(equipped) if equipped else 'no armor changes were needed'}.",
+        f"Stat mods socketed: {', '.join(mods_applied) if mods_applied else 'none'}.",
     ]
-    if problems:
-        lines.append("Couldn't fully apply: " + "; ".join(problems) + ".")
+    issues = problems + mod_problems
+    if issues:
+        lines.append("Couldn't fully apply: " + "; ".join(issues) + ".")
     return "\n".join(lines)
 
 
@@ -414,6 +417,95 @@ async def _equip_build(
         else:
             problems.append(f"{entry.name}: Bungie wouldn't equip it (code {statuses[entry.instance_id]})")
     return equipped, problems
+
+
+# Socket inserts are slow on Bungie's side and the response often times out even though
+# the change lands, so we use a long timeout and verify by re-reading the socket.
+_INSERT_TIMEOUT = 120.0
+
+
+async def _socket_holds(
+    ctx: SessionContext, instance_id: str, socket_index: int, plug_hash: int
+) -> bool:
+    """Re-read an item's sockets and report whether `socket_index` now holds `plug_hash`
+    — the source of truth when an insert's HTTP response timed out."""
+    try:
+        raw = await ctx.service.get_profile(
+            ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
+        )
+    except BungieAPIError:
+        return False
+    socks = (
+        raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+        .get(instance_id, {}).get("sockets", [])
+    )
+    return socket_index < len(socks) and socks[socket_index].get("plugHash") == plug_hash
+
+
+async def _insert_with_verify(
+    ctx: SessionContext, instance_id: str, character_id: str, plug_hash: int, socket_index: int
+) -> str | None:
+    """Insert one plug, tolerating the slow/timeout behaviour of socket writes. Returns
+    None on success, else an error string."""
+    try:
+        await ctx.service.insert_socket_plug_free(
+            instance_id, plug_hash, socket_index, character_id, ctx.membership_type,
+            timeout=_INSERT_TIMEOUT,
+        )
+        return None
+    except BungieAPIError as exc:
+        # A timeout/throttle may still have applied server-side — confirm by re-reading.
+        if (exc.status == 0 or exc.is_throttled) and await _socket_holds(
+            ctx, instance_id, socket_index, plug_hash
+        ):
+            return None
+        return str(exc)
+
+
+async def _socket_stat_mods(
+    ctx: SessionContext, raw: dict[str, Any], character_id: str, build: BuildResult
+) -> tuple[list[str], list[str]]:
+    """Socket the optimizer's chosen stat mods onto the build's pieces. Each piece hosts
+    one stat mod in its general socket; a placement is matched to a piece by mod capacity
+    (a +10 goes on a piece that can afford a major). Returns (applied, problems)."""
+    plug_map = stat_mod_plug_hashes(ctx.manifest)
+    sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+
+    # Group pieces by the stat-mod value their spare energy can host, to attribute each
+    # placement to a concrete piece.
+    by_capacity: dict[int, list[Any]] = {}
+    for piece in build.pieces:
+        mod = best_affordable_mod(piece.available_energy)
+        by_capacity.setdefault(mod[0] if mod else 0, []).append(piece)
+
+    applied: list[str] = []
+    problems: list[str] = []
+    paced = False
+    for stat, value in build.mod_placements:
+        candidates = by_capacity.get(value)
+        if not candidates:
+            problems.append(f"+{value} {stat}: no piece could host it")
+            continue
+        piece = candidates.pop()
+        plug_hash = plug_map.get((stat, value))
+        if plug_hash is None:
+            problems.append(f"+{value} {stat}: no matching mod found")
+            continue
+        index = stat_mod_socket_index(
+            sockets_data.get(piece.instance_id, {}).get("sockets", []), ctx.manifest
+        )
+        if index is None:
+            problems.append(f"{piece.name}: couldn't locate its stat-mod socket")
+            continue
+        if paced:
+            await asyncio.sleep(settings.transfer_delay_seconds)
+        paced = True
+        error = await _insert_with_verify(ctx, piece.instance_id, character_id, plug_hash, index)
+        if error:
+            problems.append(f"{piece.name} (+{value} {stat}): {error}")
+        else:
+            applied.append(f"+{value} {stat} on {piece.name}")
+    return applied, problems
 
 
 async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
@@ -1915,11 +2007,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ).model_dump_json()
 
     @tool
-    async def optimize_stats(
-        priorities: str = "",
-        minimums: str = "",
-        character_class: str = "",
-    ) -> str:
+    async def optimize_stats(targets: str = "", character_class: str = "") -> str:
         """Re-optimize the STATS of the build the Guardian is CURRENTLY WEARING by
         searching all their armor, then EQUIP the best set on the guardian. It keeps the
         exotic they have equipped (their subclass and mods aren't armor, so they're
@@ -1929,14 +2017,17 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
         super", "give me 100 health then melee". It moves the chosen legendaries onto the
-        guardian and equips them, then tells the user which stat mods to socket (the API
-        can't socket mods, so that step stays manual).
+        guardian, equips them, AND sockets the stat mods needed to hit the target — so the
+        guardian is build-ready. (Socket writes are slow, so this can take a moment.)
 
-        - `priorities`: stats to maximize, most important first, comma-separated
-          (e.g. "health, grenade"). The six stats: weapons, health, class, grenade,
-          super, melee.
-        - `minimums`: hard floors as "stat:value", comma-separated
-          (e.g. "health:100, grenade:60").
+        - `targets`: a JSON array of the stats to aim for, IN PRIORITY ORDER (most
+          important first), each an object {"stat": <name>, "value": <goal>}. The engine
+          gets each stat as close to its goal as it can, in order. To MAXIMIZE a stat,
+          aim high (value 200). The six stats: weapons, health, class, grenade, super,
+          melee. Examples:
+            "100 health, then grenade"      -> [{"stat":"health","value":100},{"stat":"grenade","value":200}]
+            "100 health and 100 grenade"    -> [{"stat":"health","value":100},{"stat":"grenade","value":100}]
+            "max super"                     -> [{"stat":"super","value":200}]
         - `character_class`: titan/hunter/warlock; defaults to the current guardian.
         """
         raw = await refresh_profile(ctx)
@@ -1972,8 +2063,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             request = StatOptimizationRequest(
                 class_name=class_name,
                 locked_exotic_instance_id=locked.instance_id,
-                minimums=_parse_minimums(minimums),
-                priorities=_parse_priorities(priorities),
+                targets=_parse_targets(targets),
                 max_results=3,
             )
             results = optimize(request, pieces)
@@ -1982,8 +2072,8 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         if not results:
             return (
-                f"No {class_name} set keeping {locked.name} equipped can hit those "
-                "minimums. Try loosening them or masterworking more armor."
+                f"I couldn't assemble a full {class_name} armor set around {locked.name} "
+                "— you may be missing a piece in one slot."
             )
 
         # Auto-equip the optimizer's top pick on the guardian (transfer the pieces over,
@@ -1995,7 +2085,14 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             if p.instance_id in ctx.item_index
         ]
         equipped, problems = await _equip_build(ctx, char.character_id, entries)
-        return _format_equipped(class_name, locked.name, best, equipped, problems)
+        # Socket the chosen stat mods so the guardian actually reaches the target stats
+        # (slow writes, so this can take a moment).
+        mods_applied, mod_problems = await _socket_stat_mods(
+            ctx, raw, char.character_id, best
+        )
+        return _format_equipped(
+            class_name, locked.name, best, equipped, problems, mods_applied, mod_problems
+        )
 
     return [
         get_characters,

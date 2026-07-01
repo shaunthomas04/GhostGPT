@@ -60,7 +60,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
   - [x] `mod_allocator` — place one stat mod per piece: cover minimums, then priority
   - [x] `constraints` — one-per-slot / ≤1-exotic + minimum-stat gates
   - [x] `scorer` — rank by stated priorities, then total
-  - [x] `optimizer` — `StatOptimizationRequest` → enumerate + rank `BuildResult`s
+  - [x] `optimizer` — `StatOptimizationRequest` (an ordered list of (stat, target)
+        goals) → enumerate + rank `BuildResult`s by how close each set gets, in order
 - [~] Live `ArmorPiece` adapter (`armor_adapter.py`) — profile now fetches item stats
       (304) + instance energy (300); manifest carries plug `investmentStats`/energy;
       `base` derived by structurally stripping the socketed stat mod/tuning. **Needs one
@@ -69,9 +70,12 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] LLM tool + NL parsing → `StatOptimizationRequest` — `optimize_stats` tool wired
       into the agent + prompt. Stat optimizer (not a build maker): locks the exotic the
       user is CURRENTLY wearing automatically, re-stats the rest of their armor for the
-      requested stats ("optimize for 100 health and 100 grenade", "max super"), then
-      EQUIPS the best set on the guardian (transfer + batched equip). Stat mods are
-      reported for the user to socket manually (the API can't socket them).
+      requested stats ("optimize for 100 health and 100 grenade", "max super"), EQUIPS
+      the best set on the guardian (transfer + batched equip), AND sockets the chosen
+      stat mods via InsertSocketPlugFree (`BungieService.insert_socket_plug_free` +
+      `build_engine/mods.py`) — verified against live gear; the AdvancedWriteActions gate
+      turned out NOT to apply. Socket writes are slow, so inserts use a long timeout and
+      verify-by-re-read. TODO: carry over existing functional mods onto swapped-in pieces.
 - [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
 - [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)

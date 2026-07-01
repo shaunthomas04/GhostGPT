@@ -110,3 +110,19 @@ async def test_equip_items_posts_the_set_to_equipitems() -> None:
         "membershipType": 3,
     }
     assert result == {"equipResults": [{"itemInstanceId": 123, "equipStatus": 1}]}
+
+
+async def test_insert_socket_plug_free_posts_the_plug() -> None:
+    client = CaptureClient({"item": {"itemHash": 42}})
+    service = BungieService("token", "key", client=client)  # type: ignore[arg-type]
+    await service.insert_socket_plug_free("999", 555, 3, "char1", 3)
+
+    assert client.last is not None
+    _, path, kwargs = client.last
+    assert path.endswith("/Destiny2/Actions/Items/InsertSocketPlugFree/")
+    assert kwargs["json"] == {
+        "plug": {"socketIndex": 3, "socketArrayType": 0, "plugItemHash": 555},
+        "itemId": "999",
+        "characterId": "char1",
+        "membershipType": 3,
+    }

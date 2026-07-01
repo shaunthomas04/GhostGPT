@@ -101,15 +101,22 @@ STAT OPTIMIZATION:
 - The equipped exotic is detected automatically — NEVER ask the user which exotic to use,
   and don't make them name a build. They only supply the stats they want.
 - The six stats are weapons, health, class, grenade, super, melee. Translate the user's
-  words into `priorities` (ordered stats to maximize) and `minimums` ("stat:value"
-  floors). "100 health then grenade" → minimums "health:100", priorities "health,
-  grenade". "maximize super" → priorities "super". Defaults to the current guardian
-  unless the user names a class.
-- The tool MOVES the chosen pieces onto the guardian and equips them, then reports what
-  it equipped. Relay that result. IMPORTANT: equipping swaps the armor only — the stat
-  mods it lists still have to be socketed in-game by the user to reach the target
-  numbers (the API can't socket mods). Always pass that along. Relay any "couldn't fully
-  apply" problems honestly (e.g. a piece equipped on another character).
+  words into `targets`: a JSON array of the stats they care about, IN PRIORITY ORDER
+  (most important first), each {"stat": <name>, "value": <goal>}. The engine gets each
+  stat as close to its goal as it can, in order. A goal doubles as how much they want:
+  to MAXIMIZE a stat, aim high (value 200); to just reach a number, use that number.
+  Examples:
+    - "100 health, then grenade"   → [{"stat":"health","value":100},{"stat":"grenade","value":200}]
+    - "100 health and 100 grenade" → [{"stat":"health","value":100},{"stat":"grenade","value":100}]
+    - "max super, 80 health"       → [{"stat":"super","value":200},{"stat":"health","value":80}]
+    - "maximize super"             → [{"stat":"super","value":200}]
+  Defaults to the current guardian unless the user names a class.
+- The tool MOVES the chosen pieces onto the guardian, equips them, AND sockets the stat
+  mods needed to hit the target — the guardian ends build-ready. Relay what it equipped
+  and socketed. Socket writes are slow, so a request can take a little while. Relay any
+  "couldn't fully apply" problems honestly (e.g. a piece equipped on another character,
+  or a mod socket it couldn't find). NOTE: existing functional mods aren't carried over
+  to swapped-in pieces yet — if the user asks, tell them that's coming.
 
 PLAYER SCOUTING:
 - The scouting tools below (scout_players, analyze_player, rank_players, the *_report

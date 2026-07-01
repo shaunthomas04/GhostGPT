@@ -112,8 +112,13 @@ class BungieService:
     async def _get(self, path: str, **params: Any) -> Any:
         return await self._request("GET", path, retry=True, params=params or None)
 
-    async def _post(self, path: str, body: dict[str, Any], retry: bool = False) -> Any:
-        return await self._request("POST", path, retry=retry, json=body)
+    async def _post(
+        self, path: str, body: dict[str, Any], retry: bool = False, timeout: float | None = None
+    ) -> Any:
+        # Some writes (socket inserts) are slow on Bungie's side, so allow a per-call
+        # timeout override above the client default.
+        extra = {"timeout": timeout} if timeout is not None else {}
+        return await self._request("POST", path, retry=retry, json=body, **extra)
 
     @staticmethod
     def _unwrap(r: httpx.Response) -> Any:
@@ -258,6 +263,35 @@ class BungieService:
         }
         result = await self._post("/Destiny2/Actions/Items/EquipItems/", body)
         self._audit.log("equip_items", body)
+        return result if isinstance(result, dict) else {}
+
+    async def insert_socket_plug_free(
+        self,
+        item_id: str,
+        plug_item_hash: int,
+        socket_index: int,
+        character_id: str,
+        membership_type: int,
+        socket_array_type: int = 0,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Socket a plug (e.g. an armor stat mod) into one of an item's sockets via
+        Bungie's InsertSocketPlugFree. These writes are slow, so pass a generous
+        `timeout`. Returns Bungie's response (the updated item) on success."""
+        body = {
+            "plug": {
+                "socketIndex": socket_index,
+                "socketArrayType": socket_array_type,
+                "plugItemHash": plug_item_hash,
+            },
+            "itemId": item_id,
+            "characterId": character_id,
+            "membershipType": membership_type,
+        }
+        result = await self._post(
+            "/Destiny2/Actions/Items/InsertSocketPlugFree/", body, timeout=timeout
+        )
+        self._audit.log("insert_socket_plug_free", body)
         return result if isinstance(result, dict) else {}
 
     async def pull_from_postmaster(

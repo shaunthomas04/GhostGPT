@@ -2,14 +2,15 @@
 
 Pure and offline — no Bungie, no LLM, no manifest. They drive the optimizer and its
 parts over hand-built ArmorPieces, exactly as CLAUDE.md intends ("usable from a REPL or
-test without any LLM running").
+test without any LLM running"). The engine works from an ordered list of stat TARGETS:
+reach each goal in priority order, and rank sets by how close they get.
 """
 
 import pytest
 
 from ghostgpt.build_engine.armor import ArmorPiece
 from ghostgpt.build_engine.armor_search import candidates_by_slot, prune_dominated
-from ghostgpt.build_engine.constraints import is_valid_set, meets_minimums
+from ghostgpt.build_engine.constraints import is_valid_set
 from ghostgpt.build_engine.mod_allocator import allocate
 from ghostgpt.build_engine.optimizer import (
     BuildEngineError,
@@ -37,44 +38,45 @@ def piece(
 # ── mod_allocator ─────────────────────────────────────────────────────────────
 
 
-def test_allocate_pours_leftover_mods_into_top_priority() -> None:
-    # base health=30; one minimum (health>=50) and five +10 mods. Two mods clear the
-    # floor, the other three pile onto the top priority (health), since it never caps.
+def test_allocate_fills_targets_in_priority_order() -> None:
+    # Reach health's goal first, then grenade's, with the mod pool.
     base = StatBlock.of(health=30, grenade=15, super=5, melee=5)
-    out = allocate(base, [10, 10, 10, 10, 10], {"health": 50}, ("health", "grenade"))
-    assert out is not None
-    stats, placements = out
-    assert stats.as_dict() == {
-        "weapons": 0, "health": 80, "class": 0, "grenade": 15, "super": 5, "melee": 5
-    }
-    assert placements == [("health", 10)] * 5
+    stats, _ = allocate(base, [10, 10, 10, 10, 10], (("health", 50), ("grenade", 40)))
+    assert stats.get("health") == 50   # 30 + 10 + 10
+    assert stats.get("grenade") == 45  # 15 + 10 + 10 + 10 (least-overshoot from +10s)
 
 
-def test_allocate_covers_a_minimum_with_least_overshoot() -> None:
-    # grenade needs +5; with both a +10 and a +5 available, the +5 is used so the +10
-    # is free for the priority stat.
-    base = StatBlock.of(grenade=45)
-    out = allocate(base, [10, 5], {"grenade": 50}, ("super",))
-    assert out is not None
-    stats, placements = out
-    assert ("grenade", 5) in placements
-    assert ("super", 10) in placements
-    assert stats.get("grenade") == 50 and stats.get("super") == 10
+def test_allocate_pours_leftover_into_the_top_target() -> None:
+    base = StatBlock.of()
+    stats, placements = allocate(base, [10, 10, 10], (("health", 10),))
+    # One +10 reaches the goal; the other two pile onto health (the top target).
+    assert stats.get("health") == 30
+    assert placements == [("health", 10)] * 3
 
 
-def test_allocate_returns_none_when_minimums_unreachable() -> None:
-    # Two +10 mods can add at most 20; a 100-point deficit can't be met.
-    assert allocate(StatBlock.of(health=0), [10, 10], {"health": 100}, ()) is None
+def test_allocate_gets_as_close_as_possible_when_unreachable() -> None:
+    # Targets are goals, not constraints — never fails, just gets close.
+    stats, _ = allocate(StatBlock.of(), [10, 10], (("health", 100),))
+    assert stats.get("health") == 20
 
 
-# ── scorer & constraints ──────────────────────────────────────────────────────
+# ── scorer ────────────────────────────────────────────────────────────────────
 
 
-def test_rank_key_orders_by_priority_then_total() -> None:
-    a = StatBlock.of(health=90, grenade=40)
-    b = StatBlock.of(health=80, grenade=100)
-    # Health is the top priority, so a (more health) outranks b despite b's higher total.
-    assert rank_key(a, ("health", "grenade")) > rank_key(b, ("health", "grenade"))
+def test_rank_key_prefers_the_next_target_over_exceeding_the_first() -> None:
+    targets = (("health", 100), ("grenade", 50))
+    hit_both = StatBlock.of(health=100, grenade=50)
+    overshot_health = StatBlock.of(health=130, grenade=20)  # same total, wasted on health
+    assert rank_key(hit_both, targets) > rank_key(overshot_health, targets)
+
+
+def test_rank_key_with_no_targets_maximizes_total() -> None:
+    more_total = StatBlock.of(health=40, grenade=40)  # total 80
+    less_total = StatBlock.of(weapons=50)             # total 50
+    assert rank_key(more_total, ()) > rank_key(less_total, ())
+
+
+# ── constraints & Pareto pruning ──────────────────────────────────────────────
 
 
 def test_is_valid_set_requires_one_per_slot_and_at_most_one_exotic() -> None:
@@ -92,33 +94,23 @@ def test_is_valid_set_requires_one_per_slot_and_at_most_one_exotic() -> None:
     assert not is_valid_set(two_exotics)
 
 
-def test_meets_minimums() -> None:
-    stats = StatBlock.of(health=100, grenade=40)
-    assert meets_minimums(stats, {"health": 100, "grenade": 40})
-    assert not meets_minimums(stats, {"health": 101})
-
-
-# ── armor_search (Pareto pruning) ─────────────────────────────────────────────
-
-
 def test_prune_drops_strictly_dominated_pieces() -> None:
     strong = piece("arms", "strong", health=20, grenade=20)
-    weak = piece("arms", "weak", health=10, grenade=10)  # strong beats it on both
+    weak = piece("arms", "weak", health=10, grenade=10)
     assert prune_dominated([strong, weak]) == [strong]
 
 
 def test_prune_keeps_pareto_tradeoffs() -> None:
     a = piece("arms", "a", health=20, grenade=5)
-    b = piece("arms", "b", health=5, grenade=20)  # neither dominates the other
-    kept = prune_dominated([a, b])
-    assert set(kept) == {a, b}
+    b = piece("arms", "b", health=5, grenade=20)
+    assert set(prune_dominated([a, b])) == {a, b}
 
 
 def test_candidates_pin_exotic_and_drop_wrong_class_and_extra_exotics() -> None:
     locked = piece("helmet", "exo", exotic=True, health=30)
     arms_ok = piece("arms", "arms_ok", grenade=10)
-    arms_exotic = piece("arms", "arms_exo", exotic=True, grenade=30)  # 2nd exotic — excluded
-    hunter_arms = piece("arms", "hunter", cls="hunter", grenade=99)  # wrong class — excluded
+    arms_exotic = piece("arms", "arms_exo", exotic=True, grenade=30)
+    hunter_arms = piece("arms", "hunter", cls="hunter", grenade=99)
     by_slot = candidates_by_slot([locked, arms_ok, arms_exotic, hunter_arms], "titan", locked)
     assert by_slot["helmet"] == [locked]
     assert by_slot["arms"] == [arms_ok]
@@ -128,8 +120,6 @@ def test_candidates_pin_exotic_and_drop_wrong_class_and_extra_exotics() -> None:
 
 
 def _one_per_slot_inventory() -> list[ArmorPiece]:
-    # A single candidate in every non-exotic slot → exactly one valid set, so the
-    # expected stats are hand-computable.
     return [
         piece("helmet", "exo", exotic=True, health=20),
         piece("arms", "arms", grenade=15),
@@ -139,35 +129,28 @@ def _one_per_slot_inventory() -> list[ArmorPiece]:
     ]
 
 
-def test_optimize_builds_around_the_locked_exotic_and_meets_the_minimum() -> None:
-    inv = _one_per_slot_inventory()
+def test_optimize_builds_around_the_locked_exotic_and_hits_targets() -> None:
     req = StatOptimizationRequest(
         class_name="titan",
         locked_exotic_instance_id="exo",
-        minimums={"health": 50},
-        priorities=("health", "grenade"),
+        targets=(("health", 50), ("grenade", 40)),
     )
-    results = optimize(req, inv)
+    results = optimize(req, _one_per_slot_inventory())
     assert len(results) == 1
     best = results[0]
     assert {p.instance_id for p in best.pieces} == {"exo", "arms", "chest", "legs", "class"}
-    # base health 30, +20 to clear the floor, +30 leftover all onto health.
-    assert best.stats.get("health") == 80
-    assert best.stats.get("health") >= 50
-    assert best.pieces[0].is_exotic  # the exotic is in the set
+    assert best.stats.get("health") == 50
+    assert best.stats.get("grenade") == 45
+    assert best.pieces[0].is_exotic
 
 
-def test_optimize_returns_empty_when_no_set_meets_minimums() -> None:
-    req = StatOptimizationRequest(
-        class_name="titan",
-        locked_exotic_instance_id="exo",
-        minimums={"health": 300},  # unreachable
-    )
-    assert optimize(req, _one_per_slot_inventory()) == []
+def test_optimize_returns_empty_only_when_a_slot_has_no_armor() -> None:
+    inv = [p for p in _one_per_slot_inventory() if p.slot != "class"]  # no class item
+    req = StatOptimizationRequest("titan", "exo", targets=(("health", 50),))
+    assert optimize(req, inv) == []
 
 
-def test_optimize_ranks_better_distribution_first() -> None:
-    # Two chest options; the high-health one should win for a health-priority request.
+def test_optimize_ranks_the_set_that_gets_closer_to_the_target_first() -> None:
     inv = [
         piece("helmet", "exo", exotic=True, health=10),
         piece("arms", "arms"),
@@ -176,9 +159,7 @@ def test_optimize_ranks_better_distribution_first() -> None:
         piece("legs", "legs"),
         piece("class", "class"),
     ]
-    req = StatOptimizationRequest(
-        class_name="titan", locked_exotic_instance_id="exo", priorities=("health",)
-    )
+    req = StatOptimizationRequest("titan", "exo", targets=(("health", 200),))
     results = optimize(req, inv)
     assert results[0].pieces[2].instance_id == "high"
 
@@ -191,8 +172,10 @@ def test_optimize_rejects_a_non_exotic_or_missing_lock() -> None:
         optimize(StatOptimizationRequest("titan", "nope"), inv)  # not in inventory
 
 
-def test_request_rejects_unknown_stat_and_class() -> None:
+def test_request_rejects_unknown_stat_class_and_negative_target() -> None:
     with pytest.raises(BuildEngineError):
-        StatOptimizationRequest("titan", "exo", minimums={"stamina": 50})
+        StatOptimizationRequest("titan", "exo", targets=(("stamina", 50),))
     with pytest.raises(BuildEngineError):
         StatOptimizationRequest("druid", "exo")
+    with pytest.raises(BuildEngineError):
+        StatOptimizationRequest("titan", "exo", targets=(("health", -5),))

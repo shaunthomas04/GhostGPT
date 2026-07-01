@@ -2,29 +2,33 @@
 search all their armor for the set that best hits a new stat distribution.
 
 This is the engine's entry point and the embodiment of CLAUDE.md's core rule — the LLM
-turns "give me 100 health and 100 grenade, then super" into a `StatOptimizationRequest`;
-everything here is deterministic enumeration and ranking with no LLM and no network:
+turns "give me 100 health and 100 grenade, then super" into an ordered list of stat
+TARGETS on a `StatOptimizationRequest`; everything here is deterministic enumeration and
+ranking with no LLM and no network:
 
     request + owned ArmorPieces
       → candidates_by_slot   (filter to class/slot, pin exotic, Pareto-prune)
       → for each armor combination:
-            combined base + allocate stat mods (minimums, then priority)
-      → drop infeasible, rank by the player's priorities
+            combined base + allocate stat mods toward the targets, in order
+      → rank by how well each set reaches the targets (capped progress, then total)
       → top-N BuildResults
+
+Targets are GOALS, not hard constraints, so every legal set is ranked and the closest
+ones win — the engine never comes back empty because a goal was unreachable.
 
 v1 lever set: per-piece base (archetype + masterwork) and one stat mod per piece.
 Tier-5 tuning is modelled on `ArmorPiece` (gear_tier) but not yet applied — a later
 pass can fold it into `mod_allocator` without changing this interface.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import product
 from math import prod
 
 from ghostgpt.build_engine.armor import ARMOR_SLOTS, ArmorPiece
 from ghostgpt.build_engine.armor_search import candidates_by_slot
-from ghostgpt.build_engine.constraints import is_valid_set, meets_minimums
-from ghostgpt.build_engine.mod_allocator import ModPlacement, allocate
+from ghostgpt.build_engine.constraints import is_valid_set
+from ghostgpt.build_engine.mod_allocator import ModPlacement, StatTarget, allocate
 from ghostgpt.build_engine.scorer import rank_key
 from ghostgpt.build_engine.stat_calculator import (
     STAT_NAMES,
@@ -39,7 +43,7 @@ MAX_COMBINATIONS = 2_000_000
 
 class BuildEngineError(ValueError):
     """A request the engine can't satisfy structurally (bad class, exotic not found, …).
-    Distinct from 'no build meets the minimums', which returns an empty result list."""
+    Distinct from an empty result list, which just means no armor filled some slot."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,22 +51,24 @@ class StatOptimizationRequest:
     """What the LLM produces from the player's words; what the engine consumes.
 
     `locked_exotic_instance_id` is the exotic armor piece to build around (its slot is
-    pinned to it). `minimums` are hard floors; `priorities` order the stats to maximize
-    once the floors are met (first is most important). Both reference the six Armor 3.0
-    stats by name."""
+    pinned to it). `targets` is an ORDERED list of (stat, value) goals — the stats to aim
+    for and the value to reach on each, most important first. The engine gets each stat
+    as close to its goal as it can, in order (to "maximize" a stat, aim high, e.g. 200).
+    Stats are the six Armor 3.0 names."""
 
     class_name: str
     locked_exotic_instance_id: str
-    minimums: dict[str, int] = field(default_factory=dict)
-    priorities: tuple[str, ...] = ()
+    targets: tuple[StatTarget, ...] = ()
     max_results: int = 5
 
     def __post_init__(self) -> None:
         if self.class_name not in {"titan", "hunter", "warlock"}:
             raise BuildEngineError(f"unknown class {self.class_name!r}")
-        for stat in {*self.minimums, *self.priorities}:
+        for stat, value in self.targets:
             if stat not in STAT_NAMES:
                 raise BuildEngineError(f"unknown stat {stat!r}; expected one of {STAT_NAMES}")
+            if value < 0:
+                raise BuildEngineError(f"target for {stat!r} must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +102,7 @@ def optimize(
     request: StatOptimizationRequest, pieces: list[ArmorPiece]
 ) -> list[BuildResult]:
     """Rank the player's armor for `request`. Returns best-first BuildResults (up to
-    `max_results`); an empty list means no set could meet the minimums. Raises
+    `max_results`); an empty list means no armor filled some slot. Raises
     BuildEngineError for a structurally impossible request."""
     locked = next(
         (p for p in pieces if p.instance_id == request.locked_exotic_instance_id), None
@@ -121,7 +127,7 @@ def optimize(
     if combos > MAX_COMBINATIONS:
         raise BuildEngineError(
             f"{combos:,} combinations exceeds the {MAX_COMBINATIONS:,} cap — "
-            "add stat minimums or masterwork more armor to narrow the search"
+            "masterwork more armor to narrow the search"
         )
 
     results: list[BuildResult] = []
@@ -129,13 +135,8 @@ def optimize(
         if not is_valid_set(list(combo)):
             continue
         base = sum((p.base for p in combo), StatBlock())
-        allocated = allocate(base, _mod_pool(combo), request.minimums, request.priorities)
-        if allocated is None:
-            continue  # minimums unreachable for this set
-        final = allocated[0].clamped()
-        if not meets_minimums(final, request.minimums):
-            continue
-        results.append(BuildResult(combo, final, tuple(allocated[1])))
+        final, placements = allocate(base, _mod_pool(combo), request.targets)
+        results.append(BuildResult(combo, final.clamped(), tuple(placements)))
 
-    results.sort(key=lambda r: rank_key(r.stats, request.priorities), reverse=True)
+    results.sort(key=lambda r: rank_key(r.stats, request.targets), reverse=True)
     return results[: request.max_results]

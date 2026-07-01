@@ -1,12 +1,11 @@
-"""Hard rules a candidate build must satisfy before it's ever scored.
+"""Hard structural rules a candidate build must satisfy before it's scored.
 
-Two kinds: structural (a legal loadout is exactly one piece per slot with at most one
-exotic) and the request's own minimums. Anything that fails here is discarded, not
-ranked — so the scorer only ever sees valid builds. Pure predicates, no I/O.
+A legal loadout is exactly one piece per slot with at most one exotic. Stat targets are
+goals (soft), handled by the allocator and scorer — not hard filters — so the only thing
+that disqualifies a build here is an illegal armor set. Pure predicate, no I/O.
 """
 
 from ghostgpt.build_engine.armor import ARMOR_SLOTS, ArmorPiece
-from ghostgpt.build_engine.stat_calculator import StatBlock
 
 
 def is_valid_set(pieces: list[ArmorPiece]) -> bool:
@@ -17,8 +16,3 @@ def is_valid_set(pieces: list[ArmorPiece]) -> bool:
     if {p.slot for p in pieces} != set(ARMOR_SLOTS):
         return False
     return sum(1 for p in pieces if p.is_exotic) <= 1
-
-
-def meets_minimums(stats: StatBlock, minimums: dict[str, int]) -> bool:
-    """True when every requested minimum is met (stats not listed are unconstrained)."""
-    return all(stats.get(stat) >= floor for stat, floor in minimums.items())
