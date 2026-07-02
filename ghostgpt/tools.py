@@ -43,6 +43,7 @@ from ghostgpt.build_engine.optimizer import (
 )
 from ghostgpt.build_engine.armor import ArmorPiece, slot_for_bucket
 from ghostgpt.build_engine.mods import (
+    cosmetics_in_sockets,
     functional_mods_in_sockets,
     stat_mod_plug_hashes,
     stat_mod_socket_index,
@@ -213,26 +214,24 @@ def _format_equipped(
     locked_name: str,
     build: BuildResult,
     equipped: list[str],
+    equip_problems: list[str],
+    applied: list[str],
     problems: list[str],
-    mods_applied: list[str],
-    mod_problems: list[str],
-    carried: list[str],
-    carry_problems: list[str],
 ) -> str:
-    """Report the optimization plus what was equipped, socketed, and carried over."""
+    """Report the optimization plus what was equipped and what mods/look actually landed
+    (confirmed by the reconciliation read)."""
     stats = build.stats.as_dict()
     stat_str = ", ".join(f"{name} {stats[name]}" for name in STAT_NAMES)
     lines = [
         f"Optimized your {class_name.title()} stats (kept {locked_name} equipped), "
-        "equipped the best set, socketed the stat mods, and carried over your mods.",
+        "equipped the best set, and carried over your mods and look.",
         f"Target stats: {stat_str} (total {build.stats.total()}).",
         f"Equipped: {', '.join(equipped) if equipped else 'no armor changes were needed'}.",
-        f"Stat mods socketed: {', '.join(mods_applied) if mods_applied else 'none'}.",
-        f"Functional mods carried over: {', '.join(carried) if carried else 'none needed'}.",
+        f"Applied ({len(applied)}): {', '.join(applied) if applied else 'nothing'}.",
     ]
-    issues = problems + mod_problems + carry_problems
+    issues = equip_problems + problems
     if issues:
-        lines.append("Couldn't fully apply: " + "; ".join(issues) + ".")
+        lines.append(f"Couldn't apply ({len(issues)}): " + "; ".join(issues) + ".")
     return "\n".join(lines)
 
 
@@ -447,104 +446,56 @@ _STALE_ITEM = 1679
 # We pace writes and let the item settle before verifying whether a write landed.
 _INSERT_PACE_SECONDS = 1.5
 _SETTLE_SECONDS = 2.0
+# A freshly transferred+equipped piece stays stale (1679s every socket write) for a while
+# — so wait for the whole set to settle before we start socketing anything onto it.
+_EQUIP_SETTLE_SECONDS = 10.0
 
 
-async def _socket_holds(
-    ctx: SessionContext, instance_id: str, socket_index: int, plug_hash: int
-) -> bool:
-    """Re-read an item's sockets and report whether `socket_index` now holds `plug_hash`
-    — the source of truth when an insert's HTTP response timed out."""
-    try:
-        raw = await ctx.service.get_profile(
-            ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
-        )
-    except BungieAPIError:
-        return False
-    socks = (
-        raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
-        .get(instance_id, {}).get("sockets", [])
-    )
-    return socket_index < len(socks) and socks[socket_index].get("plugHash") == plug_hash
-
-
-async def _insert_with_verify(
+async def _try_insert(
     ctx: SessionContext, instance_id: str, character_id: str, plug_hash: int, socket_index: int
-) -> str | None:
-    """Insert one plug, tolerating the slow/eventually-consistent behaviour of socket
-    writes. Returns None on success, else an error string. Because Bungie 1679s while an
-    item is stale (yet the write usually lands), on a transient error we let the item
-    SETTLE, then re-read to see whether it actually took before retrying — so we don't
-    report a failure for a write that succeeded."""
-    last: BungieAPIError | None = None
+) -> None:
+    """Fire one socket insert, retrying only the transient stale-item/timeout/throttle
+    errors with a plain backoff. We deliberately do NOT re-read the profile between
+    attempts — hammering an item with read+write churn keeps it 'in flight' and stale
+    (this is what made prior runs flaky). Whether each write actually landed is checked
+    once at the end by `_reconcile`, since Bungie's writes are eventually consistent."""
     for attempt in range(3):
         try:
             await ctx.service.insert_socket_plug_free(
                 instance_id, plug_hash, socket_index, character_id, ctx.membership_type,
                 timeout=_INSERT_TIMEOUT,
             )
-            return None
+            return
         except BungieAPIError as exc:
-            last = exc
             if not (exc.status in (0, _STALE_ITEM) or exc.is_throttled):
-                return str(exc)  # e.g. "requirements not met" (energy) — not retryable
-        # Transient: give Bungie time to settle, then check whether the write landed
-        # despite the error (that's success) before spending another attempt.
-        await asyncio.sleep(_SETTLE_SECONDS * (attempt + 1))
-        if await _socket_holds(ctx, instance_id, socket_index, plug_hash):
-            return None
-    return str(last) if last is not None else None
+                return  # e.g. "requirements not met" (energy) — retrying won't help
+            await asyncio.sleep(_SETTLE_SECONDS * (attempt + 1))
 
 
-async def _socket_stat_mods(
-    ctx: SessionContext, raw: dict[str, Any], character_id: str, build: BuildResult
-) -> tuple[list[str], list[str], dict[str, int]]:
-    """Socket the optimizer's chosen stat mods onto the build's pieces. Each piece hosts
-    one stat mod in its general socket; a placement is matched to a piece by mod capacity
-    (a +10 goes on a piece that can afford a major). Returns (applied, problems, and the
-    energy each piece's stat mod consumed — so the mod carryover knows the leftover
-    budget)."""
-    plug_map = stat_mod_plug_hashes(ctx.manifest)
-    sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
-
-    # Group pieces by the stat-mod value their spare energy can host, to attribute each
-    # placement to a concrete piece.
-    by_capacity: dict[int, list[Any]] = {}
-    for piece in build.pieces:
-        mod = best_affordable_mod(piece.available_energy)
-        by_capacity.setdefault(mod[0] if mod else 0, []).append(piece)
-
-    applied: list[str] = []
-    problems: list[str] = []
-    stat_energy: dict[str, int] = {}
-    paced = False
-    for stat, value in build.mod_placements:
-        candidates = by_capacity.get(value)
-        if not candidates:
-            problems.append(f"+{value} {stat}: no piece could host it")
-            continue
-        piece = candidates.pop()
-        plug_hash = plug_map.get((stat, value))
-        if plug_hash is None:
-            problems.append(f"+{value} {stat}: no matching mod found")
-            continue
-        index = stat_mod_socket_index(
-            sockets_data.get(piece.instance_id, {}).get("sockets", []), ctx.manifest
+async def _reconcile(
+    ctx: SessionContext, plan: list[tuple[str, int, int, str]]
+) -> tuple[list[str], list[str]]:
+    """After all inserts, read the profile ONCE and check each planned (item, socket,
+    plug) against the item's actual current plug. This end-state read is the truth —
+    it reports what really landed rather than trusting the flaky per-insert responses.
+    Returns (applied labels, failed labels)."""
+    await asyncio.sleep(_SETTLE_SECONDS)
+    try:
+        raw = await ctx.service.get_profile(
+            ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
         )
-        if index is None:
-            problems.append(f"{piece.name}: couldn't locate its stat-mod socket")
-            continue
-        if paced:
-            await asyncio.sleep(_INSERT_PACE_SECONDS)
-        paced = True
-        error = await _insert_with_verify(ctx, piece.instance_id, character_id, plug_hash, index)
-        if error:
-            problems.append(f"{piece.name} (+{value} {stat}): {error}")
+    except BungieAPIError:
+        return [], [label for *_, label in plan]
+    data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+    applied: list[str] = []
+    failed: list[str] = []
+    for instance_id, socket_index, plug_hash, label in plan:
+        sockets = data.get(instance_id, {}).get("sockets", [])
+        if socket_index < len(sockets) and sockets[socket_index].get("plugHash") == plug_hash:
+            applied.append(label)
         else:
-            stat_energy[piece.instance_id] = (
-                stat_energy.get(piece.instance_id, 0) + stat_mod_cost(value == 10)
-            )
-            applied.append(f"+{value} {stat} on {piece.name}")
-    return applied, problems, stat_energy
+            failed.append(label)
+    return applied, failed
 
 
 def _equipped_armor_by_slot(ctx: SessionContext, raw: dict[str, Any], character_id: str) -> dict[str, str]:
@@ -596,49 +547,78 @@ def _reserve_carried_mod_energy(
     ]
 
 
-async def _carry_over_mods(
-    ctx: SessionContext,
-    raw: dict[str, Any],
-    character_id: str,
-    build: BuildResult,
-    stat_energy: dict[str, int],
+async def _apply_build_mods(
+    ctx: SessionContext, raw: dict[str, Any], character_id: str, build: BuildResult
 ) -> tuple[list[str], list[str]]:
-    """Replay the previously-equipped piece's functional mods onto the piece the optimizer
-    swapped into that slot (same socket index). When the new piece can't fit all of them
-    (less energy than the old piece), carry over as many as its LEFTOVER energy allows —
-    budget = the new piece's capacity minus what its stat mod already used — rather than
-    firing every mod and letting Bungie reject an arbitrary subset. Slots that didn't
-    change are left alone. Returns (applied, problems)."""
+    """Socket the stat mods, carry over the old build's functional mods (within each new
+    piece's leftover energy) and its shaders/ornaments, then reconcile against a fresh
+    read. Builds a single insert PLAN, fires them sequentially with light retries, and
+    reports what actually landed. `raw` is the PRE-equip profile — it holds the old
+    equipped build's mods and every piece's socket layout (layouts don't change when a
+    piece is equipped). Returns (applied labels, problem labels)."""
+    manifest = ctx.manifest
     sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
     old_by_slot = _equipped_armor_by_slot(ctx, raw, character_id)
 
-    applied: list[str] = []
+    plan: list[tuple[str, int, int, str]] = []  # (instance_id, socket_index, plug_hash, label)
     problems: list[str] = []
-    paced = False
+
+    # 1) Stat mods — attribute each placement to a piece by mod capacity, socket at 0.
+    plug_map = stat_mod_plug_hashes(manifest)
+    by_capacity: dict[int, list[Any]] = {}
+    for piece in build.pieces:
+        mod = best_affordable_mod(piece.available_energy)
+        by_capacity.setdefault(mod[0] if mod else 0, []).append(piece)
+    stat_energy: dict[str, int] = {}
+    for stat, value in build.mod_placements:
+        candidates = by_capacity.get(value)
+        if not candidates:
+            problems.append(f"+{value} {stat}: no piece could host it")
+            continue
+        piece = candidates.pop()
+        plug_hash = plug_map.get((stat, value))
+        if plug_hash is None:
+            problems.append(f"+{value} {stat}: no matching mod found")
+            continue
+        index = stat_mod_socket_index(
+            sockets_data.get(piece.instance_id, {}).get("sockets", []), manifest
+        )
+        if index is None:
+            problems.append(f"{piece.name}: couldn't locate its stat-mod socket")
+            continue
+        plan.append((piece.instance_id, index, plug_hash, f"+{value} {stat} on {piece.name}"))
+        stat_energy[piece.instance_id] = stat_energy.get(piece.instance_id, 0) + stat_mod_cost(value == 10)
+
+    # 2) Carry over functional mods (within leftover energy) + cosmetics, for swapped slots.
     for piece in build.pieces:
         old_id = old_by_slot.get(piece.slot)
         if old_id is None or old_id == piece.instance_id:
-            continue  # nothing swapped in this slot → its mods are already in place
+            continue  # nothing swapped in this slot → its mods/look are already in place
         old_sockets = sockets_data.get(old_id, {}).get("sockets", [])
         budget = piece.energy_capacity - stat_energy.get(piece.instance_id, 0)
         used = 0
-        for index, plug_hash in functional_mods_in_sockets(old_sockets, ctx.manifest):
-            definition = ctx.manifest.item(plug_hash)
+        for index, plug_hash in functional_mods_in_sockets(old_sockets, manifest):
+            definition = manifest.item(plug_hash)
             cost = definition.energy_cost if definition else 0
-            name = ctx.manifest.item_name(plug_hash)
+            name = manifest.item_name(plug_hash)
             if used + cost > budget:
                 problems.append(f"{piece.name} ({name}): not enough energy — skipped")
                 continue
-            if paced:
-                await asyncio.sleep(_INSERT_PACE_SECONDS)
-            paced = True
-            error = await _insert_with_verify(ctx, piece.instance_id, character_id, plug_hash, index)
-            if error:
-                problems.append(f"{piece.name} ({name}): {error}")
-            else:
-                used += cost
-                applied.append(f"{name} → {piece.name}")
-    return applied, problems
+            used += cost
+            plan.append((piece.instance_id, index, plug_hash, f"{name} → {piece.name}"))
+        for index, plug_hash in cosmetics_in_sockets(old_sockets, manifest):
+            plan.append(
+                (piece.instance_id, index, plug_hash, f"{manifest.item_name(plug_hash)} → {piece.name}")
+            )
+
+    # 3) Fire the inserts sequentially (light retry, paced), then reconcile once.
+    for i, (instance_id, socket_index, plug_hash, _label) in enumerate(plan):
+        if i:
+            await asyncio.sleep(_INSERT_PACE_SECONDS)
+        await _try_insert(ctx, instance_id, character_id, plug_hash, socket_index)
+
+    applied, failed = await _reconcile(ctx, plan)
+    return applied, problems + failed
 
 
 async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
@@ -2153,8 +2133,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
         super", "give me 100 health then melee". It moves the chosen legendaries onto the
         guardian, equips them, sockets the stat mods needed to hit the target, AND carries
-        your old build's functional mods onto the swapped-in pieces — so the guardian ends
-        up build-ready. (Socket writes are slow, so this can take a moment.)
+        your old build's functional mods, shaders, and ornaments onto the swapped-in pieces
+        — so the guardian ends up build-ready and looking the same. (Socket writes are
+        slow, so this can take a moment.)
 
         - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
           goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a
@@ -2224,18 +2205,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             if p.instance_id in ctx.item_index
         ]
         equipped, problems = await _equip_build(ctx, char.character_id, entries)
-        # Socket the chosen stat mods so the guardian actually reaches the target stats,
-        # then carry the old build's functional mods onto the swapped-in pieces. (Slow
-        # writes, so this can take a moment.)
-        mods_applied, mod_problems, stat_energy = await _socket_stat_mods(
-            ctx, raw, char.character_id, best
-        )
-        carried, carry_problems = await _carry_over_mods(
-            ctx, raw, char.character_id, best, stat_energy
-        )
+        # Bungie leaves freshly transferred+equipped pieces stale (every socket write
+        # 1679s) for a bit — let them settle before we socket anything.
+        if equipped:
+            await asyncio.sleep(_EQUIP_SETTLE_SECONDS)
+        # Socket the stat mods and carry over the old build's mods + look, then reconcile
+        # against a fresh read. (Slow writes, so this can take a moment.)
+        applied, mod_problems = await _apply_build_mods(ctx, raw, char.character_id, best)
         return _format_equipped(
-            class_name, locked.name, best, equipped, problems,
-            mods_applied, mod_problems, carried, carry_problems,
+            class_name, locked.name, best, equipped, problems, applied, mod_problems
         )
 
     return [

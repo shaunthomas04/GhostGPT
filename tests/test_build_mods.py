@@ -2,6 +2,7 @@
 the stat-mod socket. Offline, over a stub manifest."""
 
 from ghostgpt.build_engine.mods import (
+    cosmetics_in_sockets,
     functional_mods_in_sockets,
     is_functional_mod,
     stat_mod_plug_hashes,
@@ -85,6 +86,29 @@ def test_is_functional_mod_only_accepts_energy_costing_gameplay_mods() -> None:
     assert not is_functional_mod(m.item(4))   # tuning
     assert not is_functional_mod(m.item(5))   # shader (0 energy)
     assert not is_functional_mod(m.item(6))   # empty socket (0 energy)
+
+
+def _cosmetic_manifest() -> StubManifest:
+    return StubManifest({
+        1: ItemDef("Rivalry Blacksand", 19, "Shader", 4, 3, 0, {}, 0),
+        2: ItemDef("Luxe Sleeves", 19, "Hunter Universal Ornament", 4, 1, 0, {}, 0),
+        3: ItemDef("Pathfinder's Helmet", 2, "Helmet", 4, 1, 3448274439, {}, 0),  # set-specific ornament
+        9: ItemDef("Default Shader", 19, "Shader", 4, 3, 0, {}, 0),
+    })
+
+
+def test_cosmetics_in_sockets_returns_shader_and_universal_ornament_indices() -> None:
+    manifest = _cosmetic_manifest()
+    # Shader at socket 4, universal ornament at socket 10 — carried at those same indices.
+    sockets = [{"plugHash": 0}] * 4 + [{"plugHash": 1}] + [{"plugHash": 0}] * 5 + [{"plugHash": 2}]
+    assert cosmetics_in_sockets(sockets, manifest) == [(4, 1), (10, 2)]
+
+
+def test_cosmetics_in_sockets_skips_set_specific_ornaments() -> None:
+    manifest = _cosmetic_manifest()
+    # A set-specific ornament (item type 2) can't transfer — excluded.
+    sockets = [{"plugHash": 0}] * 10 + [{"plugHash": 3}]
+    assert cosmetics_in_sockets(sockets, manifest) == []
 
 
 def test_functional_mods_in_sockets_returns_index_and_plug() -> None:

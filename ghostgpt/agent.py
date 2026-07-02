@@ -111,11 +111,12 @@ STAT OPTIMIZATION:
     - "maximize super"             → [{stat:super,value:200}]
   Defaults to the current guardian unless the user names a class.
 - The tool MOVES the chosen pieces onto the guardian, equips them, sockets the stat mods
-  needed to hit the target, AND carries the old build's functional mods onto the swapped-
-  in pieces — the guardian ends build-ready. Relay what it equipped, socketed, and
-  carried over. Socket writes are slow, so a request can take a little while. Relay any
-  "couldn't fully apply" problems honestly (e.g. a piece equipped on another character, a
-  mod socket it couldn't find, or a mod that didn't fit the new piece's energy).
+  needed to hit the target, AND carries the old build's functional mods, shaders, and
+  ornaments onto the swapped-in pieces — the guardian ends build-ready and looks the
+  same. Relay what it equipped, socketed, and carried over. Socket writes are slow, so a
+  request can take a little while. Relay any "couldn't fully apply" problems honestly
+  (e.g. a piece equipped on another character, a mod socket it couldn't find, or a mod
+  that didn't fit the new piece's energy).
 
 PLAYER SCOUTING:
 - The scouting tools below (scout_players, analyze_player, rank_players, the *_report

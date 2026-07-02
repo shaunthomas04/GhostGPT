@@ -89,3 +89,29 @@ def functional_mods_in_sockets(
         if definition is not None and is_functional_mod(definition):
             out.append((index, plug_hash))
     return out
+
+
+def _is_shader(definition: "ItemDef | None") -> bool:
+    return definition is not None and definition.item_type_name.casefold() == "shader"
+
+
+def _is_universal_ornament(definition: "ItemDef | None") -> bool:
+    return definition is not None and "universal ornament" in definition.item_type_name.casefold()
+
+
+def cosmetics_in_sockets(
+    instance_sockets: list[dict[str, Any]], manifest: ManifestService
+) -> list[tuple[int, int]]:
+    """(socket index, plug hash) for the shader and any UNIVERSAL ornament currently on
+    the piece — to replay onto the piece replacing it at the SAME socket index (armor of
+    the same slot shares its socket layout, so index-matching is reliable). Set-specific
+    ornaments are excluded: they're tied to their own armor and can't apply elsewhere."""
+    out: list[tuple[int, int]] = []
+    for index, socket in enumerate(instance_sockets):
+        plug_hash = socket.get("plugHash")
+        if not plug_hash:
+            continue
+        definition = manifest.item(plug_hash)
+        if _is_shader(definition) or _is_universal_ornament(definition):
+            out.append((index, plug_hash))
+    return out
