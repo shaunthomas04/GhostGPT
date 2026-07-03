@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ghostgpt.build_engine.armor_adapter import _is_stat_mod, _is_tuning
+from ghostgpt.build_engine.armor_adapter import (
+    _artifice_mod_stat,
+    _is_stat_mod,
+    _is_tuning,
+    _tuning_trade_pair,
+)
 from ghostgpt.build_engine.stat_calculator import STAT_HASH_TO_NAME
 
 if TYPE_CHECKING:
@@ -41,6 +46,32 @@ def stat_mod_plug_hashes(manifest: ManifestService) -> dict[tuple[str, int], int
         canonical = stat in name and "mod" in name and ("minor" in name or "major" in name)
         if (stat, value) not in out or canonical:
             out[(stat, value)] = item_hash
+    return out
+
+
+def tuning_plug_hashes(manifest: ManifestService) -> dict[tuple[str, str] | None, int]:
+    """Map a chosen tuning to its plug hash: (plus_stat, minus_stat) for the +5/-5
+    trades, None for Balanced Tuning. Trades are matched by their investment shape
+    (unambiguous); Balanced is matched by NAME — its +1-to-all shape is shared by the
+    masterwork "Upgrade Armor" track plugs, which must never be socketed here."""
+    out: dict[tuple[str, str] | None, int] = {}
+    for item_hash, definition in manifest._items.items():
+        pair = _tuning_trade_pair(definition.investment_stats)
+        if pair is not None:
+            out.setdefault(pair, item_hash)
+        elif definition.name.casefold() == "balanced tuning":
+            out.setdefault(None, item_hash)
+    return out
+
+
+def artifice_plug_hashes(manifest: ManifestService) -> dict[str, int]:
+    """Map a stat name to its artifice "X Forged" plug hash (+3 to that one stat).
+    Matched by shape + the Artifice type name (see `_artifice_mod_stat`)."""
+    out: dict[str, int] = {}
+    for item_hash, definition in manifest._items.items():
+        stat = _artifice_mod_stat(definition)
+        if stat is not None:
+            out.setdefault(stat, item_hash)
     return out
 
 

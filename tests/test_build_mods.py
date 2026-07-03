@@ -2,11 +2,13 @@
 the stat-mod socket. Offline, over a stub manifest."""
 
 from ghostgpt.build_engine.mods import (
+    artifice_plug_hashes,
     cosmetics_in_sockets,
     functional_mods_in_sockets,
     is_functional_mod,
     stat_mod_plug_hashes,
     stat_mod_socket_index,
+    tuning_plug_hashes,
 )
 from ghostgpt.build_engine.stat_calculator import STAT_HASHES
 from ghostgpt.manifest import ItemDef
@@ -143,6 +145,33 @@ def test_cosmetics_in_sockets_includes_exotic_ornament_when_asked() -> None:
     # copy of the same exotic when include_exotic_ornament is set.
     sockets = [{"plugHash": 0}] * 4 + [{"plugHash": 1}] + [{"plugHash": 0}] * 5 + [{"plugHash": 4}]
     assert cosmetics_in_sockets(sockets, manifest, include_exotic_ornament=True) == [(4, 1), (10, 4)]
+
+
+def test_artifice_plug_hashes_matches_forged_mods_only() -> None:
+    manifest = StubManifest({
+        1: ItemDef("Grenade Forged", 19, "Artifice Armor Mod", 2, 3, 0, {G: 3}, 0),
+        2: ItemDef("Health Forged", 19, "Artifice Armor Mod", 2, 3, 0, {H: 3}, 0),
+        # Same +3 shape but not an artifice plug — the type-name guard excludes it.
+        3: ItemDef("Some Seasonal Boost", 19, "General Armor Mod", 4, 3, 0, {H: 3}, 0),
+    })
+    plugs = artifice_plug_hashes(manifest)
+    assert plugs == {"grenade": 1, "health": 2}
+
+
+def test_tuning_plug_hashes_maps_trades_by_shape_and_balanced_by_name() -> None:
+    all_plus_one = {h: 1 for h in STAT_HASHES.values()}
+    manifest = StubManifest({
+        1: ItemDef("+Health / -Weapons", 19, "General Armor Mod", 4, 3, 0, {H: 5, W: -5}, 0),
+        2: ItemDef("+Grenade / -Health", 19, "General Armor Mod", 4, 3, 0, {G: 5, H: -5}, 0),
+        # Masterwork-track plug: same +1-all shape as Balanced but the wrong name —
+        # must never be offered as the balanced tuning plug.
+        3: ItemDef("Upgrade Armor", 19, "", 2, 3, 0, all_plus_one, 0),
+        4: ItemDef("Balanced Tuning", 19, "General Armor Mod", 4, 3, 0, all_plus_one, 0),
+    })
+    plugs = tuning_plug_hashes(manifest)
+    assert plugs[("health", "weapons")] == 1
+    assert plugs[("grenade", "health")] == 2
+    assert plugs[None] == 4  # Balanced by name, not the Upgrade Armor decoy
 
 
 def test_functional_mods_in_sockets_returns_index_and_plug() -> None:

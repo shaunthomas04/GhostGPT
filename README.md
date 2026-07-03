@@ -93,7 +93,7 @@ The React frontend (`web/`) is not meant to be a plain chat box — the goal is 
 The stat optimizer works end to end (including moving/equipping exotics with mod + ornament carry-over), but has known gaps — tracked in detail in `CLAUDE.md` under "Stat Optimizer — Planned Work":
 
 - Network timeouts during the write pipeline (transfers / equips / socket inserts) need sturdier handling.
-- Tier 5 **tuning mods** and **artifice armor** aren't modeled in optimization yet.
+- Tier 5 **tuning mods** and **artifice armor** are both supported — the optimizer picks and sockets each piece's +5/−5 trade (or Balanced Tuning) and each artifice piece's free +3 Forged mod.
 - Planned: let the user pick which **set bonus perks** (new tier-system armor sets) a build must include.
 
 The player-scouting activity trackers are functional but **not finished** — a few rely on Bungie data that is incomplete or inconsistent across accounts/eras, so numbers can diverge from third-party trackers.

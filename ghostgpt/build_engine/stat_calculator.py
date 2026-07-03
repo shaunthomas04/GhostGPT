@@ -52,12 +52,19 @@ STAT_MOD_MAJOR_COST = 3
 STAT_MOD_MINOR_VALUE = 5
 STAT_MOD_MINOR_COST = 1
 
-# Tier-5 tuning moves this many points from one stat to another (cost 0). Lower
-# tiers only get "Balanced Tuning": +1 to every stat (cost 0).
+# Tier-5 tuning moves this many points from one stat to another (cost 0); "Balanced
+# Tuning" instead adds +1 to every stat (cost 0). Which options a given piece actually
+# has is data-driven from its tuning socket's reusable plugs (see `armor_adapter.
+# tuning_socket_options`) — verified live: legendaries trade toward one fixed stat,
+# exotic class items offer every pair, and below Tier 5 the socket shows up locked.
 TUNING_TRADE = 5
 TUNING_BALANCED = 1
 # Gear tier (1–5) at or above which a piece has the point-moving tuning socket.
 TUNING_TRADE_MIN_TIER = 5
+
+# Legacy artifice armor (survived into Armor 3.0, verified live): a zero-cost socket
+# holding one "X Forged" mod worth +3 to a single stat of the player's choice.
+ARTIFICE_BONUS = 3
 
 
 @dataclass(frozen=True, slots=True)

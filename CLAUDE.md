@@ -23,7 +23,10 @@ The six stats are **weapons, health, class, grenade, super, melee** (0–200 eac
 no tiers — every point counts, enhanced effects unlock past 100). Armor rolls
 three stats via archetypes (Brawler, Gunner, Specialist, Grenadier, Paragon,
 Bulwark); masterworking adds +5 to each unrolled stat; Tier 5 gear has a tuning
-socket (move 5 points between stats). Artifice armor's +3 system is gone.
+socket (move 5 points between stats). Artifice armor SURVIVED the transition
+(verified live 2026-07-03): legacy artifice pieces (gearTier 0) keep their +3
+socket, with the six "X Forged" mods renamed to the new stat names; many legacy
+exotics show a locked "Upgrade to Artifice Armor" socket.
 All sandbox constants live in `build_engine/stat_calculator.py`.
 
 ---
@@ -174,12 +177,19 @@ carry-over. These are the known gaps to tackle next:
   (transfers, `EquipItems`, socket inserts). Needs sturdier timeout/retry/backoff
   handling, and ideally a resumable insert plan so a mid-run failure doesn't leave the
   build half-applied.
-- **Tier 5 tuning mods.** The tuning socket from the new gear-tier system (move 5 points
-  between stats, or +1 to all six) is modeled on `ArmorPiece.gear_tier` but never
-  applied — the adapter leaves `gear_tier` at 1 and `mod_allocator` ignores tuning.
-  Fold tuning into allocation so Tier 5 pieces optimize to their real potential.
-- **Artifice armor.** Support artifice armor in the optimizer (first verify how legacy
-  artifice pieces actually behave in the current Armor 3.0 sandbox, then model it).
+- ~~**Tier 5 tuning mods.**~~ DONE (2026-07-03). Data-driven per piece: the adapter
+  reads `gearTier` from the instance component and each piece's tuning options from its
+  tuning socket's reusable plugs (verified live: legendaries trade toward ONE fixed
+  stat; exotic class items offer all 30 trades; lower tiers show the socket locked).
+  `mod_allocator.allocate_tuning` greedily picks each piece's trade/Balanced toward the
+  targets, pruning is tuning-aware, and `_apply_build_mods` sockets the plugs.
+- ~~**Artifice armor.**~~ DONE (2026-07-03). Legacy artifice pieces (including upgraded
+  exotics) keep a zero-cost +3 socket — the six "X Forged" mods, renamed to Armor 3.0
+  stats — plus an "Artifice Armor" intrinsic. The adapter detects the socket (Forged
+  plug, or intrinsic-minus-one when the socket is empty — reusablePlugs is empty
+  there), strips the socketed Forged from `base`, `allocate_artifice` re-aims the free
+  +3 at the targets (preferring the current plug on ties, so no no-op writes), pruning
+  is artifice-aware, and `_apply_build_mods` sockets the chosen Forged plug.
 - **Set bonus perks (user-selectable).** New tier-system armor sets grant set-bonus
   perks (2-piece/4-piece). Let the user say which set bonuses a build must include, and
   have the engine constrain candidate sets / score accordingly.

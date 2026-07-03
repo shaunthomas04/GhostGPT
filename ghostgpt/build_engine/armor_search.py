@@ -26,10 +26,17 @@ def _mod_capability(piece: ArmorPiece) -> int:
 
 def _profile(piece: ArmorPiece, relevant_stats: tuple[str, ...]) -> tuple[int, ...]:
     """The dimensions that decide ranking for this request: each targeted stat, the
-    total (the scorer's tie-break), and mod capability."""
+    total (the scorer's tie-break), mod capability, tuning capability — whether the
+    piece can tune (+5) toward each targeted stat, and whether it has Balanced (+1
+    all, the only tuning that moves the total) — and artifice (a free +3 anywhere).
+    Without these, a statier piece would wrongly dominate one whose sockets can push
+    the targeted stats further."""
+    plus_stats = {plus for plus, _ in piece.tuning_trades}
     return (
         tuple(piece.base.get(s) for s in relevant_stats)
         + (piece.base.total(), _mod_capability(piece))
+        + tuple(1 if s in plus_stats else 0 for s in relevant_stats)
+        + (1 if piece.tuning_balanced else 0, 1 if piece.is_artifice else 0)
     )
 
 
