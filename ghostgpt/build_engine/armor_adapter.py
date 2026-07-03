@@ -12,8 +12,13 @@ out. They're identified structurally by the SHAPE of a plug's stat investment, n
 hardcoded plug hashes: a general stat mod is +5/+10 to a single stat; tuning is a ±5
 two-stat trade or +1 to all six. Masterwork and the archetype roll don't match either
 shape, so they correctly stay in `base`. (Validate against live gear with
-`scripts/probe_armor.py` — gear-tier sourcing and exact plug shapes are the live
-unknowns; tuning isn't applied yet, so `gear_tier` is left at 1 for now.)
+`scripts/probe_armor.py`.)
+
+Gear tier comes from the instance component's `gearTier` (verified live; legacy
+pre-Edge-of-Fate pieces report 0). Each piece's tuning options come from its tuning
+socket's reusable plugs (`tuning_socket_options`) — also verified live: Tier 5 pieces
+offer +5/-5 trades toward one fixed stat plus Balanced Tuning; lower tiers show the
+socket locked (invisible), so they get no options.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Iterator
 
 from ghostgpt.build_engine.armor import ArmorPiece, slot_for_bucket
-from ghostgpt.build_engine.stat_calculator import STAT_HASHES, StatBlock
+from ghostgpt.build_engine.stat_calculator import STAT_HASH_TO_NAME, STAT_HASHES, StatBlock
 
 if TYPE_CHECKING:
     from ghostgpt.manifest import ManifestService
@@ -57,6 +62,7 @@ def armor_pieces_from_profile(
         live = _live_stats(item_components, instance_id)
         if live.total() == 0:
             continue  # stats not returned for this instance — can't optimize it
+        tuning = tuning_socket_options(manifest, item_components, instance_id)
         pieces.append(
             ArmorPiece(
                 instance_id=instance_id,
@@ -65,10 +71,12 @@ def armor_pieces_from_profile(
                 class_name=_CLASS_TYPE_TO_NAME.get(definition.class_type, class_name),
                 is_exotic=definition.tier_type == TIER_TYPE_EXOTIC,
                 base=_base_stats(manifest, item_components, instance_id, live),
-                gear_tier=1,
+                gear_tier=_gear_tier(item_components, instance_id),
                 energy_capacity=_energy_capacity(item_components, instance_id),
                 reserved_energy=_reserved_energy(manifest, item_components, instance_id),
                 item_hash=item_hash,
+                tuning_trades=tuning[1] if tuning else (),
+                tuning_balanced=tuning[2] if tuning else False,
             )
         )
     return pieces
@@ -120,6 +128,13 @@ def _energy_capacity(item_components: dict[str, Any], instance_id: str) -> int:
     return int(instance.get("energy", {}).get("energyCapacity", 0) or 0)
 
 
+def _gear_tier(item_components: dict[str, Any], instance_id: str) -> int:
+    """The item's gear tier from the instance component (verified live): 1–5 for
+    Edge-of-Fate gear, 0 for legacy pieces that predate the tier system."""
+    instance = item_components.get("instances", {}).get("data", {}).get(instance_id, {})
+    return int(instance.get("gearTier", 0) or 0)
+
+
 def _socketed_plug_hashes(item_components: dict[str, Any], instance_id: str) -> list[int]:
     sockets = (
         item_components.get("sockets", {}).get("data", {})
@@ -140,6 +155,68 @@ def _is_tuning(investment: dict[int, int]) -> bool:
     if len(nonzero) == 2 and sorted(nonzero.values()) == [-5, 5]:
         return True
     return len(nonzero) == 6 and set(nonzero.values()) == {1}
+
+
+def _tuning_trade_pair(investment: dict[int, int]) -> tuple[str, str] | None:
+    """The (plus_stat, minus_stat) of a ±5 tuning-trade plug, or None if the
+    investment isn't that shape."""
+    nonzero = {h: v for h, v in investment.items() if v}
+    if len(nonzero) != 2 or sorted(nonzero.values()) != [-5, 5]:
+        return None
+    plus = next((h for h, v in nonzero.items() if v == 5), None)
+    minus = next((h for h, v in nonzero.items() if v == -5), None)
+    if plus not in STAT_HASH_TO_NAME or minus not in STAT_HASH_TO_NAME:
+        return None
+    return STAT_HASH_TO_NAME[plus], STAT_HASH_TO_NAME[minus]
+
+
+# Plug names that mark the tuning socket even when it holds no trade-shaped plug.
+# (Needed because the masterwork "Upgrade Armor" plug shares Balanced Tuning's
+# +1-to-all investment shape, so shape alone can't identify the socket.)
+_TUNING_SOCKET_NAMES = frozenset({"balanced tuning", "empty tuning mod socket"})
+
+
+def tuning_socket_options(
+    manifest: ManifestService, item_components: dict[str, Any], instance_id: str
+) -> tuple[int, tuple[tuple[str, str], ...], bool] | None:
+    """Find an item's tuning socket and what it can hold, from live socket +
+    reusable-plug data: (socket index, available (plus, minus) trades, balanced
+    available). None when the piece has no usable tuning socket (legacy gear, or
+    the socket is still locked/invisible on lower tiers).
+
+    Verified live: the socket is identified by trade-shaped reusable plugs or by
+    the "Empty Tuning Mod Socket" / "Balanced Tuning" plugs; a Tier 5 piece offers
+    trades toward ONE fixed stat (all five others as the minus), plus Balanced."""
+    sockets = (
+        item_components.get("sockets", {}).get("data", {})
+        .get(instance_id, {}).get("sockets", [])
+    )
+    reusable = (
+        item_components.get("reusablePlugs", {}).get("data", {})
+        .get(instance_id, {}).get("plugs", {})
+    )
+    for index, socket in enumerate(sockets):
+        if not (socket.get("isVisible", True) and socket.get("isEnabled", True)):
+            continue
+        candidates = [socket.get("plugHash")]
+        candidates += [p.get("plugItemHash") for p in reusable.get(str(index), [])]
+        trades: set[tuple[str, str]] = set()
+        balanced = False
+        named_tuning = False
+        for plug_hash in candidates:
+            definition = manifest.item(plug_hash) if plug_hash else None
+            if definition is None:
+                continue
+            pair = _tuning_trade_pair(definition.investment_stats)
+            name = definition.name.casefold()
+            if pair is not None:
+                trades.add(pair)
+            elif name in _TUNING_SOCKET_NAMES:
+                named_tuning = True
+                balanced = balanced or name == "balanced tuning"
+        if trades or named_tuning:
+            return index, tuple(sorted(trades)), balanced
+    return None
 
 
 def _base_stats(

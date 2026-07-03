@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from ghostgpt.build_engine.armor_adapter import (
     armor_pieces_from_profile,
     equipped_exotic_armor,
+    tuning_socket_options,
 )
 from ghostgpt.build_engine.optimizer import (
     BuildEngineError,
@@ -47,6 +48,7 @@ from ghostgpt.build_engine.mods import (
     functional_mods_in_sockets,
     stat_mod_plug_hashes,
     stat_mod_socket_index,
+    tuning_plug_hashes,
 )
 from ghostgpt.build_engine.stat_calculator import (
     STAT_NAMES,
@@ -550,9 +552,9 @@ def _reserve_carried_mod_energy(
 async def _apply_build_mods(
     ctx: SessionContext, raw: dict[str, Any], character_id: str, build: BuildResult
 ) -> tuple[list[str], list[str]]:
-    """Socket the stat mods, carry over the old build's functional mods (within each new
-    piece's leftover energy) and its shaders/ornaments, then reconcile against a fresh
-    read. Builds a single insert PLAN, fires them sequentially with light retries, and
+    """Socket the stat mods and each piece's chosen tuning, carry over the old build's
+    functional mods (within each new piece's leftover energy) and its shaders/ornaments,
+    then reconcile against a fresh read. Builds a single insert PLAN, fires them sequentially with light retries, and
     reports what actually landed. `raw` is the PRE-equip profile — it holds the old
     equipped build's mods and every piece's socket layout (layouts don't change when a
     piece is equipped). Returns (applied labels, problem labels)."""
@@ -588,6 +590,30 @@ async def _apply_build_mods(
             continue
         plan.append((piece.instance_id, index, plug_hash, f"+{value} {stat} on {piece.name}"))
         stat_energy[piece.instance_id] = stat_energy.get(piece.instance_id, 0) + stat_mod_cost(value == 10)
+
+    # 1b) Tuning — socket each piece's chosen tuning plug (0 energy, so no budget math).
+    tuning_plugs = tuning_plug_hashes(manifest)
+    piece_names = {p.instance_id: p.name for p in build.pieces}
+    for instance_id, plus, minus in build.tuning_placements:
+        name = piece_names.get(instance_id, instance_id)
+        key = (plus, minus) if plus and minus else None
+        label = (
+            f"Balanced Tuning → {name}" if key is None
+            else f"+{plus} / -{minus} tuning → {name}"
+        )
+        plug_hash = tuning_plugs.get(key)
+        if plug_hash is None:
+            problems.append(f"{label}: no matching tuning plug in the manifest")
+            continue
+        socket = tuning_socket_options(manifest, raw.get("itemComponents", {}), instance_id)
+        if socket is None:
+            problems.append(f"{name}: couldn't locate its tuning socket")
+            continue
+        index = socket[0]
+        current = sockets_data.get(instance_id, {}).get("sockets", [])
+        if index < len(current) and current[index].get("plugHash") == plug_hash:
+            continue  # already tuned this way — skip the slow write
+        plan.append((instance_id, index, plug_hash, label))
 
     # 2) Carry over functional mods (within leftover energy) + cosmetics, for swapped slots.
     for piece in build.pieces:
@@ -2149,10 +2175,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
         super", "give me 100 health then melee". It moves the chosen pieces onto the
         guardian (including a better-rolled copy of the SAME equipped exotic, if one is
-        owned), equips them, sockets the stat mods needed to hit the target, AND carries
-        your old build's functional mods, shaders, and ornaments onto the swapped-in
-        pieces — exotic ornament included — so the guardian ends up build-ready and
-        looking the same. (Socket writes are slow, so this can take a moment.)
+        owned), equips them, sockets the stat mods AND Tier-5 tuning mods needed to hit
+        the target, AND carries your old build's functional mods, shaders, and ornaments
+        onto the swapped-in pieces — exotic ornament included — so the guardian ends up
+        build-ready and looking the same. (Socket writes are slow, so this can take a
+        moment.)
 
         - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
           goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a

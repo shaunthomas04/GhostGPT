@@ -37,7 +37,14 @@ class ArmorPiece:
 
     `energy_capacity` is the piece's total energy; `reserved_energy` is what the build's
     kept functional mods already consume — so `available_energy` is what's left for a
-    stat mod. `gear_tier` (1–5) decides whether the point-moving tuning socket exists."""
+    stat mod. `gear_tier` (0 legacy, 1–5 new system) is informational; what the tuning
+    socket can actually hold is data-driven per piece:
+
+    `tuning_trades` are the (plus_stat, minus_stat) trades this piece's tuning socket
+    offers (+5/-5; verified live: a Tier 5 piece trades TOWARD one fixed stat, with all
+    five other stats as the minus options). `tuning_balanced` is whether the +1-to-all
+    Balanced Tuning plug is available. Both come from the socket's reusable plugs, so
+    lower-tier pieces without an unlocked tuning socket simply have no options."""
 
     instance_id: str
     name: str
@@ -49,6 +56,8 @@ class ArmorPiece:
     energy_capacity: int = 10
     reserved_energy: int = 0
     item_hash: int = 0  # the item's definition hash — all copies of one exotic share it
+    tuning_trades: tuple[tuple[str, str], ...] = ()  # (plus_stat, minus_stat) options
+    tuning_balanced: bool = False
 
     def __post_init__(self) -> None:
         if self.slot not in ARMOR_SLOTS:

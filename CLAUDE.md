@@ -174,10 +174,12 @@ carry-over. These are the known gaps to tackle next:
   (transfers, `EquipItems`, socket inserts). Needs sturdier timeout/retry/backoff
   handling, and ideally a resumable insert plan so a mid-run failure doesn't leave the
   build half-applied.
-- **Tier 5 tuning mods.** The tuning socket from the new gear-tier system (move 5 points
-  between stats, or +1 to all six) is modeled on `ArmorPiece.gear_tier` but never
-  applied — the adapter leaves `gear_tier` at 1 and `mod_allocator` ignores tuning.
-  Fold tuning into allocation so Tier 5 pieces optimize to their real potential.
+- ~~**Tier 5 tuning mods.**~~ DONE (2026-07-03). Data-driven per piece: the adapter
+  reads `gearTier` from the instance component and each piece's tuning options from its
+  tuning socket's reusable plugs (verified live: legendaries trade toward ONE fixed
+  stat; exotic class items offer all 30 trades; lower tiers show the socket locked).
+  `mod_allocator.allocate_tuning` greedily picks each piece's trade/Balanced toward the
+  targets, pruning is tuning-aware, and `_apply_build_mods` sockets the plugs.
 - **Artifice armor.** Support artifice armor in the optimizer (first verify how legacy
   artifice pieces actually behave in the current Armor 3.0 sandbox, then model it).
 - **Set bonus perks (user-selectable).** New tier-system armor sets grant set-bonus

@@ -10,15 +10,15 @@ ranking with no LLM and no network:
       → candidates_by_slot   (filter to class/slot, pin exotic, Pareto-prune)
       → for each armor combination:
             combined base + allocate stat mods toward the targets, in order
+            + allocate tuning (each Tier 5 piece's +5/-5 trade or Balanced)
       → rank by how well each set reaches the targets (capped progress, then total)
       → top-N BuildResults
 
 Targets are GOALS, not hard constraints, so every legal set is ranked and the closest
 ones win — the engine never comes back empty because a goal was unreachable.
 
-v1 lever set: per-piece base (archetype + masterwork) and one stat mod per piece.
-Tier-5 tuning is modelled on `ArmorPiece` (gear_tier) but not yet applied — a later
-pass can fold it into `mod_allocator` without changing this interface.
+Lever set: per-piece base (archetype + masterwork), one stat mod per piece, and the
+piece's tuning socket (data-driven per piece — see `ArmorPiece.tuning_trades`).
 """
 
 from dataclasses import dataclass
@@ -28,7 +28,13 @@ from math import prod
 from ghostgpt.build_engine.armor import ARMOR_SLOTS, ArmorPiece
 from ghostgpt.build_engine.armor_search import candidates_by_slot
 from ghostgpt.build_engine.constraints import is_valid_set
-from ghostgpt.build_engine.mod_allocator import ModPlacement, StatTarget, allocate
+from ghostgpt.build_engine.mod_allocator import (
+    ModPlacement,
+    StatTarget,
+    TuningPlacement,
+    allocate,
+    allocate_tuning,
+)
 from ghostgpt.build_engine.scorer import rank_key
 from ghostgpt.build_engine.stat_calculator import (
     STAT_NAMES,
@@ -97,12 +103,14 @@ class StatOptimizationRequest:
 
 @dataclass(frozen=True, slots=True)
 class BuildResult:
-    """One ranked build: the five pieces to equip, the final stats they reach, and where
-    each stat mod went (so the explanation layer can tell the player what to socket)."""
+    """One ranked build: the five pieces to equip, the final stats they reach, where
+    each stat mod went, and each piece's chosen tuning (so the explanation layer can
+    tell the player what to socket)."""
 
     pieces: tuple[ArmorPiece, ...]
     stats: StatBlock
     mod_placements: tuple[ModPlacement, ...]
+    tuning_placements: tuple[TuningPlacement, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -114,6 +122,10 @@ class BuildResult:
                 for p in self.pieces
             ],
             "mods": [{"stat": stat, "value": value} for stat, value in self.mod_placements],
+            "tuning": [
+                {"instance_id": iid, "plus": plus, "minus": minus}
+                for iid, plus, minus in self.tuning_placements
+            ],
         }
 
 
@@ -158,8 +170,11 @@ def optimize(
         if not is_valid_set(list(combo)):
             continue
         base = sum((p.base for p in combo), StatBlock())
-        final, placements = allocate(base, _mod_pool(combo), request.targets)
-        results.append(BuildResult(combo, final.clamped(), tuple(placements)))
+        modded, placements = allocate(base, _mod_pool(combo), request.targets)
+        final, tuning = allocate_tuning(modded, combo, request.targets)
+        results.append(
+            BuildResult(combo, final.clamped(), tuple(placements), tuple(tuning))
+        )
 
     results.sort(key=lambda r: rank_key(r.stats, request.targets), reverse=True)
     return results[: request.max_results]
