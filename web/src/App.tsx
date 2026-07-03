@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, sendMessage } from "./api";
 import { clearAuth, connectBungie, getAuth } from "./auth";
-import LookupCard from "./LookupCard";
+import DialogPanel from "./DialogPanel";
 import type { BungieAuth, ChatMessage } from "./types";
+
+// three.js dominates the bundle — load the scene as its own chunk so the HUD
+// paints immediately and the tableau fades in when ready.
+const GhostScene = lazy(() => import("./scene/GhostScene"));
 
 function threadId(): string {
   const existing = sessionStorage.getItem("ghostgpt_thread");
@@ -16,7 +20,7 @@ const SUGGESTIONS = [
   "Where is my Fatebringer?",
   "Show my exotic hand cannons",
   "Move Gjallarhorn to my Titan",
-  "How good is my fireteam at raids?",
+  "Optimize my stats for 100 health",
 ];
 
 export default function App() {
@@ -26,11 +30,6 @@ export default function App() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const thread = useRef(threadId());
-  const scroller = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
-  }, [messages, busy]);
 
   function disconnect(reason = "") {
     clearAuth();
@@ -80,128 +79,75 @@ export default function App() {
     }
   }
 
+  // ── Connect gate: the ghost.jpeg tableau, Ghost held out over the hand ──────
   if (!auth) {
     return (
-      <div className="gate">
-        <Ghostmark />
-        <h1>GhostGPT</h1>
-        <p>Your Destiny 2 companion. Connect your Bungie account to begin.</p>
-        {notice && <div className="notice">{notice}</div>}
-        <button className="connect" onClick={connectBungie}>
-          Connect with Bungie
-        </button>
-        <span className="fineprint">Read-only until you ask me to move something.</span>
+      <div className="stage">
+        <Suspense fallback={null}>
+          <GhostScene mode="idle" centered />
+        </Suspense>
+        <div className="gate">
+          <div className="nameplate center">
+            <div className="plate-bar" />
+            <h1>GhostGPT</h1>
+            <p>Your Destiny 2 companion. Connect your Bungie account to begin.</p>
+          </div>
+          {notice && <div className="notice">{notice}</div>}
+          <button className="option connect" onClick={connectBungie}>
+            <ConnectGlyph />
+            Connect with Bungie
+          </button>
+          <span className="fineprint">Read-only until you ask me to move something.</span>
+        </div>
       </div>
     );
   }
 
+  // ── Chat: dialog.png layout — scene left, dialog panel right, nameplate low ─
   return (
-    <div className="app">
-      <header className="bar">
-        <div className="ident">
-          <Ghostmark small />
-          <div>
-            <span className="name">GhostGPT</span>
-            <span className="status">
-              <i className="dot" /> {auth.display_name ?? "Guardian"}
-            </span>
-          </div>
-        </div>
-        <button className="ghostbtn" onClick={() => disconnect()}>
+    <div className="stage">
+      <Suspense fallback={null}>
+        <GhostScene mode={busy ? "thinking" : "idle"} />
+      </Suspense>
+
+      <div className="hud-top">
+        <span className="hud-status">
+          <i className="dot" /> {auth.display_name ?? "Guardian"}
+        </span>
+        <button className="hud-btn" onClick={() => disconnect()}>
           Disconnect
         </button>
-      </header>
-
-      <div className="stream" ref={scroller}>
-        {messages.length === 0 && (
-          <div className="empty">
-            <p>What do you need, Guardian?</p>
-            <div className="chips">
-              {SUGGESTIONS.map((s) => (
-                <button key={s} className="chip" onClick={() => send(s)}>
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m) => (
-          <div key={m.id} className={`row ${m.role}`}>
-            {/* Activity-lookup cards (if any), then Ghost's natural-language take. */}
-            {m.lookups?.map((lk, i) => <LookupCard key={i} data={lk} />)}
-            {m.text && <div className={`bubble${m.error ? " error" : ""}`}>{m.text}</div>}
-            {m.error && m.retry && (
-              <button className="retry" onClick={() => send(m.retry!)} disabled={busy}>
-                ↻ Try again
-              </button>
-            )}
-            {!m.error && m.tools && m.tools.length > 0 && (
-              <div className="trace">· {Array.from(new Set(m.tools)).join(" · ")}</div>
-            )}
-          </div>
-        ))}
-
-        {busy && (
-          <div className="row ghost">
-            <div className="bubble typing">
-              <span />
-              <span />
-              <span />
-            </div>
-          </div>
-        )}
       </div>
 
-      <form
-        className="composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send(input);
-        }}
-      >
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask Ghost…"
-          autoFocus
-          spellCheck
-        />
-        <button type="submit" disabled={busy || !input.trim()} aria-label="Send">
-          <ArrowUp />
-        </button>
-      </form>
+      <div className="nameplate">
+        <div className="plate-bar" />
+        <h1>Ghost</h1>
+        <p>Companion AI. Manages your inventory, loadouts, and builds.</p>
+      </div>
+
+      <DialogPanel
+        messages={messages}
+        busy={busy}
+        input={input}
+        suggestions={SUGGESTIONS}
+        onInput={setInput}
+        onSend={send}
+      />
     </div>
   );
 }
 
-function Ghostmark({ small }: { small?: boolean }) {
-  const size = small ? 26 : 56;
+function ConnectGlyph() {
   return (
-    <svg className="mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden>
       <path
         d="M12 2 21 7v6c0 3-3.5 5-9 9-5.5-4-9-6-9-9V7l9-5Z"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.4"
+        strokeWidth="1.6"
         strokeLinejoin="round"
       />
       <circle cx="12" cy="11" r="2.4" fill="currentColor" />
-    </svg>
-  );
-}
-
-function ArrowUp() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
-      <path
-        d="M12 19V5M6 11l6-6 6 6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   );
 }
