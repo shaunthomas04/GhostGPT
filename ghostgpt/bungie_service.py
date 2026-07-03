@@ -31,6 +31,8 @@ COMPONENT_PROFILE_INVENTORY = 102      # the vault
 COMPONENT_CHARACTERS = 200             # class, power, stats
 COMPONENT_CHARACTER_INVENTORIES = 201  # unequipped items per character
 COMPONENT_CHARACTER_EQUIPMENT = 205    # equipped items per character
+COMPONENT_ITEM_INSTANCES = 300         # per-instance energy capacity (build engine)
+COMPONENT_ITEM_STATS = 304             # per-instance final stats (build engine)
 COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
 COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
 COMPONENT_METRICS = 1100               # tracked metrics (e.g. Trials flawless count)
@@ -40,6 +42,8 @@ PROFILE_COMPONENTS = [
     COMPONENT_CHARACTERS,
     COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTER_EQUIPMENT,
+    COMPONENT_ITEM_INSTANCES,
+    COMPONENT_ITEM_STATS,
     COMPONENT_ITEM_SOCKETS,
     COMPONENT_ITEM_REUSABLE_PLUGS,
 ]
@@ -108,8 +112,13 @@ class BungieService:
     async def _get(self, path: str, **params: Any) -> Any:
         return await self._request("GET", path, retry=True, params=params or None)
 
-    async def _post(self, path: str, body: dict[str, Any], retry: bool = False) -> Any:
-        return await self._request("POST", path, retry=retry, json=body)
+    async def _post(
+        self, path: str, body: dict[str, Any], retry: bool = False, timeout: float | None = None
+    ) -> Any:
+        # Some writes (socket inserts) are slow on Bungie's side, so allow a per-call
+        # timeout override above the client default.
+        extra = {"timeout": timeout} if timeout is not None else {}
+        return await self._request("POST", path, retry=retry, json=body, **extra)
 
     @staticmethod
     def _unwrap(r: httpx.Response) -> Any:
@@ -240,6 +249,50 @@ class BungieService:
         }
         await self._post("/Destiny2/Actions/Items/TransferItem/", body)
         self._audit.log("transfer_item", body)
+
+    async def equip_items(
+        self, instance_ids: list[str], character_id: str, membership_type: int
+    ) -> dict[str, Any]:
+        """Equip several items on a character in ONE call (Bungie EquipItems). The items
+        must already be on the character. Returns Bungie's per-item equip results so the
+        caller can see which succeeded. Audited like every other write."""
+        body = {
+            "itemIds": [int(i) for i in instance_ids],
+            "characterId": character_id,
+            "membershipType": membership_type,
+        }
+        result = await self._post("/Destiny2/Actions/Items/EquipItems/", body)
+        self._audit.log("equip_items", body)
+        return result if isinstance(result, dict) else {}
+
+    async def insert_socket_plug_free(
+        self,
+        item_id: str,
+        plug_item_hash: int,
+        socket_index: int,
+        character_id: str,
+        membership_type: int,
+        socket_array_type: int = 0,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Socket a plug (e.g. an armor stat mod) into one of an item's sockets via
+        Bungie's InsertSocketPlugFree. These writes are slow, so pass a generous
+        `timeout`. Returns Bungie's response (the updated item) on success."""
+        body = {
+            "plug": {
+                "socketIndex": socket_index,
+                "socketArrayType": socket_array_type,
+                "plugItemHash": plug_item_hash,
+            },
+            "itemId": item_id,
+            "characterId": character_id,
+            "membershipType": membership_type,
+        }
+        result = await self._post(
+            "/Destiny2/Actions/Items/InsertSocketPlugFree/", body, timeout=timeout
+        )
+        self._audit.log("insert_socket_plug_free", body)
+        return result if isinstance(result, dict) else {}
 
     async def pull_from_postmaster(
         self,

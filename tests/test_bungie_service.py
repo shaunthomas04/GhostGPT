@@ -75,3 +75,54 @@ async def test_search_post_retries() -> None:
     result = await _service(client)._post("/search/", {"x": 1}, retry=True)
     assert result == {"ok": True}
     assert client.calls == 2
+
+
+class CaptureClient:
+    """Records the last request and returns a canned response."""
+
+    def __init__(self, payload: dict) -> None:
+        self._payload = payload
+        self.last: tuple[str, str, dict] | None = None
+
+    async def request(self, method: str, path: str, **kwargs: object) -> httpx.Response:
+        self.last = (method, path, kwargs)
+        return httpx.Response(
+            200,
+            content=json.dumps({"ErrorCode": 1, "Response": self._payload}).encode(),
+            headers={"content-type": "application/json"},
+            request=httpx.Request(method, "https://www.bungie.net/"),
+        )
+
+
+async def test_equip_items_posts_the_set_to_equipitems() -> None:
+    client = CaptureClient({"equipResults": [{"itemInstanceId": 123, "equipStatus": 1}]})
+    service = BungieService("token", "key", client=client)  # type: ignore[arg-type]
+    result = await service.equip_items(["123", "456"], "char1", 3)
+
+    assert client.last is not None
+    method, path, kwargs = client.last
+    assert method == "POST"
+    assert path.endswith("/Destiny2/Actions/Items/EquipItems/")
+    # instance ids coerced to int64; the whole set goes in one call.
+    assert kwargs["json"] == {
+        "itemIds": [123, 456],
+        "characterId": "char1",
+        "membershipType": 3,
+    }
+    assert result == {"equipResults": [{"itemInstanceId": 123, "equipStatus": 1}]}
+
+
+async def test_insert_socket_plug_free_posts_the_plug() -> None:
+    client = CaptureClient({"item": {"itemHash": 42}})
+    service = BungieService("token", "key", client=client)  # type: ignore[arg-type]
+    await service.insert_socket_plug_free("999", 555, 3, "char1", 3)
+
+    assert client.last is not None
+    _, path, kwargs = client.last
+    assert path.endswith("/Destiny2/Actions/Items/InsertSocketPlugFree/")
+    assert kwargs["json"] == {
+        "plug": {"socketIndex": 3, "socketArrayType": 0, "plugItemHash": 555},
+        "itemId": "999",
+        "characterId": "char1",
+        "membershipType": 3,
+    }

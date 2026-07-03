@@ -122,13 +122,21 @@ Graph state must be strongly typed using Pydantic models. Favor deterministic wo
 
 ### Write Operations Supported
 - Transfer items (character ↔ vault, character ↔ character)
+- Equip a set of items (Bungie `EquipItems` — equips a full set in one batched call)
 - Create loadout
 - Save loadout snapshot
 - Apply loadout (equips items only as a complete set)
 
 ### Bungie API Constraints
 - **Cannot delete or dismantle items.** This is an intentional Bungie limitation.
-- **Never equip individual items.** The agent must not equip a weapon, armor piece, or any single item directly. Equipping happens only as the side effect of applying a loadout. Transfers move items; loadouts equip them. There is no standalone "equip item" capability.
+- **Equip as a SET, not piece by piece.** Revised (2026-06): the stat optimizer now
+  equips its result directly via Bungie's `EquipItems` (batched whole-set equip), after
+  transferring the pieces onto the guardian — see `optimize_stats` and
+  `BungieService.equip_items`. This supersedes the earlier "equipping only via loadout
+  apply" rule. The agent still must not equip a single arbitrary item on a user's whim;
+  equips happen as the deliberate result of a build/optimization. Socketing stat mods is
+  NOT available via the API, so the optimizer equips the armor and tells the user which
+  mods to socket manually.
 - Transfers are reversible and low-risk, so no confirmation workflow is required.
 - **All write actions must be logged.** Maintain audit trails in PostgreSQL.
 - Surface planned actions to the user when the request involves multiple transfers or a full loadout swap.

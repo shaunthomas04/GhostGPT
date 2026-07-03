@@ -32,7 +32,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       `remove_all_items` (bulk), `inspect_item` (full per-roll perks + ids for
       precise targeting by instance_id); fuzzy name/perk/class matching;
       vault-/character-full handled
-- [ ] Equip single item
+- [x] Equip a SET (`BungieService.equip_items` → Bungie `EquipItems`, batched,
+      throttle-aware, audit-logged) — used by the stat optimizer to equip its result
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
 - [x] Surface planned multi-transfer actions to the user before executing
       (reports what moved after acting)
@@ -50,14 +51,35 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] Loadout snapshot persistence
 
 ## Phase 4 — Build Generation
-- [ ] `BuildRequest` schema (Pydantic) produced by the LLM
-- [ ] Deterministic build engine (no LLM dependency):
-  - [ ] `armor_search` — filter/rank armor from inventory
-  - [ ] `stat_calculator` — Armor 3.0 stats (six stats, archetypes, masterwork, tuning)
-  - [ ] `mod_allocator` — assign mods within energy limits
-  - [ ] `constraints` — enforce mod/armor rules
-  - [ ] `scorer` — score a complete build
-  - [ ] `optimizer` — enumerate + rank candidate builds
+- [~] Deterministic build engine (no LLM dependency) — **re-stat slice done**: keep a
+      build's exotic/subclass/mods, search all owned armor for the best stat
+      distribution (DIM-style). Pure, REPL-/test-able (`tests/test_build_engine.py`):
+  - [x] `stat_calculator` — Armor 3.0 stat math (six stats, mods, tuning, base strip)
+  - [x] `armor` — `ArmorPiece` model (slot, exotic, base, gear tier, energy)
+  - [x] `armor_search` — filter to class/slot, pin the exotic, Pareto-prune each slot
+  - [x] `mod_allocator` — place one stat mod per piece: cover minimums, then priority
+  - [x] `constraints` — one-per-slot / ≤1-exotic + minimum-stat gates
+  - [x] `scorer` — rank by stated priorities, then total
+  - [x] `optimizer` — `StatOptimizationRequest` (an ordered list of (stat, target)
+        goals) → enumerate + rank `BuildResult`s by how close each set gets, in order
+- [~] Live `ArmorPiece` adapter (`armor_adapter.py`) — profile now fetches item stats
+      (304) + instance energy (300); manifest carries plug `investmentStats`/energy;
+      `base` derived by structurally stripping the socketed stat mod/tuning. **Needs one
+      validation pass against real gear** (`scripts/probe_armor.py`): plug-shape
+      detection + the gear-tier source are the live unknowns.
+- [x] LLM tool + NL parsing → `StatOptimizationRequest` — `optimize_stats` tool wired
+      into the agent + prompt. Stat optimizer (not a build maker): locks the exotic the
+      user is CURRENTLY wearing automatically, re-stats the rest of their armor for the
+      requested stats ("optimize for 100 health and 100 grenade", "max super"), EQUIPS
+      the best set on the guardian (transfer + batched equip), sockets the chosen stat
+      mods via InsertSocketPlugFree (`BungieService.insert_socket_plug_free` +
+      `build_engine/mods.py`), AND carries the old build's functional mods onto the
+      swapped-in pieces (`_carry_over_mods` / `functional_mods_in_sockets`) — verified
+      against live gear; the AdvancedWriteActions gate turned out NOT to apply. Socket
+      writes are slow, so inserts use a long timeout and verify-by-re-read. TODO: Tier-5
+      tuning; feed per-piece reserved energy through so over-energy inserts are avoided.
+- [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
+- [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
 - [ ] LLM explanation layer for ranked results
 - [ ] End-to-end: natural language prompt → full equipment automation
