@@ -165,6 +165,25 @@ backend/
 
 The build engine must be fully usable from a Python REPL or test without any LLM running.
 
+### Stat Optimizer — Planned Work (recorded 2026-07-02, not yet implemented)
+
+Live testing confirmed the optimizer moves/equips exotic armor with mods + ornament
+carry-over. These are the known gaps to tackle next:
+
+- **Network timeout resilience.** Live runs hit network timeouts in the write pipeline
+  (transfers, `EquipItems`, socket inserts). Needs sturdier timeout/retry/backoff
+  handling, and ideally a resumable insert plan so a mid-run failure doesn't leave the
+  build half-applied.
+- **Tier 5 tuning mods.** The tuning socket from the new gear-tier system (move 5 points
+  between stats, or +1 to all six) is modeled on `ArmorPiece.gear_tier` but never
+  applied — the adapter leaves `gear_tier` at 1 and `mod_allocator` ignores tuning.
+  Fold tuning into allocation so Tier 5 pieces optimize to their real potential.
+- **Artifice armor.** Support artifice armor in the optimizer (first verify how legacy
+  artifice pieces actually behave in the current Armor 3.0 sandbox, then model it).
+- **Set bonus perks (user-selectable).** New tier-system armor sets grant set-bonus
+  perks (2-piece/4-piece). Let the user say which set bonuses a build must include, and
+  have the engine constrain candidate sets / score accordingly.
+
 ---
 
 ## Build Request Schema
@@ -223,6 +242,7 @@ class BuildRequest(BaseModel):
 
 ## Future Vision (Backlog — Not Yet Scoped)
 
+- Immersive web UI: a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene (idle float, shell animation while thinking), with chat/inventory/build panels composed into the scene HUD-style (see README "Web UI vision")
 - Artifact perk recommendations by activity
 - Raid-specific and dungeon-specific build presets
 - PvP build recommendations with map/mode awareness

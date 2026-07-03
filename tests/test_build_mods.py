@@ -93,6 +93,8 @@ def _cosmetic_manifest() -> StubManifest:
         1: ItemDef("Rivalry Blacksand", 19, "Shader", 4, 3, 0, {}, 0),
         2: ItemDef("Luxe Sleeves", 19, "Hunter Universal Ornament", 4, 1, 0, {}, 0),
         3: ItemDef("Pathfinder's Helmet", 2, "Helmet", 4, 1, 3448274439, {}, 0),  # set-specific ornament
+        4: ItemDef("Vulcan's Heart", 19, "Titan Ornament", 6, 0, 0, {}, 0),  # exotic ornament
+        5: ItemDef("Default Ornament", 19, "", 2, 3, 0, {}, 0),  # bare ornament socket
         9: ItemDef("Default Shader", 19, "Shader", 4, 3, 0, {}, 0),
     })
 
@@ -104,11 +106,43 @@ def test_cosmetics_in_sockets_returns_shader_and_universal_ornament_indices() ->
     assert cosmetics_in_sockets(sockets, manifest) == [(4, 1), (10, 2)]
 
 
-def test_cosmetics_in_sockets_skips_set_specific_ornaments() -> None:
+def test_cosmetics_in_sockets_skips_set_ornaments_by_default() -> None:
     manifest = _cosmetic_manifest()
-    # A set-specific ornament (item type 2) can't transfer — excluded.
+    # A set-specific ornament (item type 2) is excluded by default...
     sockets = [{"plugHash": 0}] * 10 + [{"plugHash": 3}]
     assert cosmetics_in_sockets(sockets, manifest) == []
+
+
+def test_cosmetics_in_sockets_includes_set_ornament_when_asked() -> None:
+    manifest = _cosmetic_manifest()
+    # ...but carried for class items when include_set_ornament is set.
+    sockets = [{"plugHash": 0}] * 10 + [{"plugHash": 3}]
+    assert cosmetics_in_sockets(sockets, manifest, include_set_ornament=True) == [(10, 3)]
+
+
+def test_cosmetics_in_sockets_skips_exotic_ornaments_by_default() -> None:
+    manifest = _cosmetic_manifest()
+    # An exotic ornament (exotic-tier Mod plug) is tied to its exotic — excluded unless
+    # the replacement is another copy of the same exotic.
+    sockets = [{"plugHash": 0}] * 10 + [{"plugHash": 4}]
+    assert cosmetics_in_sockets(sockets, manifest) == []
+
+
+def test_cosmetics_in_sockets_carries_default_ornament_to_strip_transmog() -> None:
+    manifest = _cosmetic_manifest()
+    # A bare ornament socket (the "Default Ornament" plug) is carried like a real
+    # ornament: replaying it strips whatever ornament the swapped-in piece was wearing,
+    # so a build with no transmog stays bare.
+    sockets = [{"plugHash": 0}] * 10 + [{"plugHash": 5}]
+    assert cosmetics_in_sockets(sockets, manifest) == [(10, 5)]
+
+
+def test_cosmetics_in_sockets_includes_exotic_ornament_when_asked() -> None:
+    manifest = _cosmetic_manifest()
+    # Shader at socket 4, exotic ornament at socket 10 — both carried onto the swapped-in
+    # copy of the same exotic when include_exotic_ornament is set.
+    sockets = [{"plugHash": 0}] * 4 + [{"plugHash": 1}] + [{"plugHash": 0}] * 5 + [{"plugHash": 4}]
+    assert cosmetics_in_sockets(sockets, manifest, include_exotic_ornament=True) == [(4, 1), (10, 4)]
 
 
 def test_functional_mods_in_sockets_returns_index_and_plug() -> None:

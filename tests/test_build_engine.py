@@ -22,7 +22,14 @@ from ghostgpt.build_engine.stat_calculator import StatBlock
 
 
 def piece(
-    slot: str, name: str, *, exotic: bool = False, energy: int = 10, cls: str = "titan", **stats: int
+    slot: str,
+    name: str,
+    *,
+    exotic: bool = False,
+    energy: int = 10,
+    cls: str = "titan",
+    item_hash: int = 0,
+    **stats: int,
 ) -> ArmorPiece:
     return ArmorPiece(
         instance_id=name,
@@ -32,6 +39,7 @@ def piece(
         is_exotic=exotic,
         base=StatBlock.of(**stats),
         energy_capacity=energy,
+        item_hash=item_hash,
     )
 
 
@@ -74,6 +82,14 @@ def test_rank_key_with_no_targets_maximizes_total() -> None:
     more_total = StatBlock.of(health=40, grenade=40)  # total 80
     less_total = StatBlock.of(weapons=50)             # total 50
     assert rank_key(more_total, ()) > rank_key(less_total, ())
+
+
+def test_rank_key_breaks_target_ties_by_total() -> None:
+    # Both sets hit the health target equally → the higher TOTAL one wins.
+    targets = (("health", 100),)
+    richer = StatBlock.of(health=100, weapons=50)  # total 150
+    leaner = StatBlock.of(health=100, weapons=20)  # total 120
+    assert rank_key(richer, targets) > rank_key(leaner, targets)
 
 
 # ── constraints & Pareto pruning ──────────────────────────────────────────────
@@ -191,6 +207,23 @@ def test_optimize_handles_a_huge_inventory_without_erroring() -> None:
     results = optimize(req, inv)  # must not raise
     assert results
     assert any(p.instance_id == "exo" for p in results[0].pieces)
+
+
+def test_optimize_picks_the_best_rolled_copy_of_the_exotic() -> None:
+    # Two copies of the same exotic (same item_hash); locked by the equipped (weaker) one,
+    # but the engine considers all copies and should build with the better roll.
+    inv = [
+        piece("helmet", "exo_low", exotic=True, item_hash=999, health=5),
+        piece("helmet", "exo_high", exotic=True, item_hash=999, health=30),
+        piece("arms", "arms"),
+        piece("chest", "chest"),
+        piece("legs", "legs"),
+        piece("class", "class"),
+    ]
+    req = StatOptimizationRequest("titan", "exo_low", targets=(("health", 200),))
+    results = optimize(req, inv)
+    helmet = next(p for p in results[0].pieces if p.slot == "helmet")
+    assert helmet.instance_id == "exo_high"
 
 
 def test_optimize_rejects_a_non_exotic_or_missing_lock() -> None:
