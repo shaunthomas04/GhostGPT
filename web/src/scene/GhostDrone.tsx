@@ -150,7 +150,16 @@ export default function GhostDrone({ position = [0, 1.2, 0], scale = 1, mode = "
         basePosition.y + Math.sin(t * 1.3) * 0.05,
         basePosition.z,
       );
-      group.current.rotation.y = Math.sin(t * 0.35) * 0.14 + (thinking ? Math.sin(t * 2.2) * 0.25 : 0);
+      // Face the camera from wherever the tableau anchors the Ghost (screen-left
+      // in chat, centered on the gate), resting a touch toward its own left,
+      // with only a gentle sway.
+      const camera = state.camera;
+      const gaze = Math.atan2(
+        camera.position.x - basePosition.x,
+        camera.position.z - basePosition.z,
+      );
+      group.current.rotation.y =
+        gaze + 0.08 + Math.sin(t * 0.35) * 0.05 + (thinking ? Math.sin(t * 2.2) * 0.25 : 0);
       group.current.rotation.z = Math.sin(t * 0.5) * 0.05;
     }
 

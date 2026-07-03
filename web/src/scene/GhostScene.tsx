@@ -209,9 +209,8 @@ function CameraRig() {
 // ── Scene ─────────────────────────────────────────────────────────────────────
 
 export default function GhostScene({ mode, centered = false }: Props) {
-  // Chat mode pushes the tableau left of the dialog panel — but clear of the
-  // bottom-left nameplate, so the hand doesn't collide with the type.
-  const anchorX = centered ? 0 : -0.55;
+  // Chat mode owns the left third with the tableau; the dialog panel owns the right.
+  const anchorX = centered ? 0 : -0.8;
 
   return (
     <div className="scene" aria-hidden>
@@ -231,10 +230,15 @@ export default function GhostScene({ mode, centered = false }: Props) {
         <Snow />
         <Tundra />
 
-        <GuardianHand position={[anchorX + 0.03, 0.6, 2.75]} scale={1.08} />
+        <GuardianHand position={[anchorX + 0.05, 0.55, 2.7]} scale={1.25} />
         {/* the GLB loads async — the rest of the scene paints immediately */}
         <Suspense fallback={null}>
-          <GhostDrone position={[anchorX, 1.32, 2.45]} scale={1} mode={mode} />
+          {/* gate: higher and a touch smaller so the tableau clears the title copy */}
+          <GhostDrone
+            position={[anchorX, centered ? 1.52 : 1.38, 2.45]}
+            scale={centered ? 1.12 : 1.32}
+            mode={mode}
+          />
         </Suspense>
 
         <CameraRig />

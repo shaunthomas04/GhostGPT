@@ -202,7 +202,7 @@ button {
   right: 0;
   bottom: 0;
   z-index: 3;
-  width: min(480px, 44vw);
+  width: clamp(420px, 34vw, 640px);
   display: flex;
   flex-direction: column;
   background: linear-gradient(
