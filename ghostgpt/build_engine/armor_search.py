@@ -62,9 +62,10 @@ def candidates_by_slot(
     locked_exotic: ArmorPiece,
     relevant_stats: tuple[str, ...] = (),
 ) -> dict[str, list[ArmorPiece]]:
-    """Per-slot candidate lists for the class: the locked exotic alone fills its slot;
-    every other slot gets that class's non-exotic pieces, Pareto-pruned over the stats
-    the request targets."""
+    """Per-slot candidate lists for the class. The exotic's slot gets EVERY owned copy of
+    that exotic (matched by item hash), Pareto-pruned — so the optimizer can pick the
+    best-rolled copy, not just the one currently equipped. Every other slot gets that
+    class's non-exotic pieces, Pareto-pruned. All pruning is over the targeted stats."""
     by_slot: dict[str, list[ArmorPiece]] = {slot: [] for slot in ARMOR_SLOTS}
     for piece in pieces:
         if piece.class_name == class_name and piece.slot in by_slot:
@@ -73,7 +74,11 @@ def candidates_by_slot(
     result: dict[str, list[ArmorPiece]] = {}
     for slot in ARMOR_SLOTS:
         if slot == locked_exotic.slot:
-            result[slot] = [locked_exotic]
+            copies = [
+                p for p in by_slot[slot]
+                if p.is_exotic and p.item_hash == locked_exotic.item_hash
+            ]
+            result[slot] = prune_dominated(copies or [locked_exotic], relevant_stats)
         else:
             legendaries = [p for p in by_slot[slot] if not p.is_exotic]
             result[slot] = prune_dominated(legendaries, relevant_stats)

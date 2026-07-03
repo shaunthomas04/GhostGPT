@@ -99,19 +99,66 @@ def _is_universal_ornament(definition: "ItemDef | None") -> bool:
     return definition is not None and "universal ornament" in definition.item_type_name.casefold()
 
 
+_ARMOR_ITEM_TYPE = 2  # a plug of this type in the ornament socket is a set appearance
+_EXOTIC_TIER = 6
+
+
+def _is_default_ornament(definition: "ItemDef | None") -> bool:
+    """The "Default Ornament" plug — an ornament socket holding it means the piece wears
+    its own appearance (no transmog). Carried like a real ornament so a swapped-in piece
+    that HAS an ornament gets stripped back to match the old build's bare look."""
+    return (
+        definition is not None
+        and definition.item_type == _MOD_ITEM_TYPE
+        and definition.name.casefold() == "default ornament"
+    )
+
+
+def _is_exotic_ornament(definition: "ItemDef | None") -> bool:
+    """An exotic armor ornament — an exotic-tier Mod plug whose type name is a non-weapon
+    ornament (e.g. "Titan Ornament"). Tied to one specific exotic, so it's only safe to
+    carry between copies of that same exotic."""
+    if definition is None:
+        return False
+    type_name = definition.item_type_name.casefold()
+    return (
+        definition.item_type == _MOD_ITEM_TYPE
+        and definition.tier_type == _EXOTIC_TIER
+        and "ornament" in type_name
+        and "weapon" not in type_name
+    )
+
+
 def cosmetics_in_sockets(
-    instance_sockets: list[dict[str, Any]], manifest: ManifestService
+    instance_sockets: list[dict[str, Any]],
+    manifest: ManifestService,
+    include_set_ornament: bool = False,
+    include_exotic_ornament: bool = False,
 ) -> list[tuple[int, int]]:
-    """(socket index, plug hash) for the shader and any UNIVERSAL ornament currently on
-    the piece — to replay onto the piece replacing it at the SAME socket index (armor of
-    the same slot shares its socket layout, so index-matching is reliable). Set-specific
-    ornaments are excluded: they're tied to their own armor and can't apply elsewhere."""
+    """(socket index, plug hash) for the shader and ornament currently on the piece — to
+    replay onto the piece replacing it at the SAME socket index (armor of the same slot
+    shares its socket layout, so index-matching is reliable).
+
+    Universal ornaments are always included, and so is the "Default Ornament" plug (a
+    bare ornament socket) — carrying it strips any ornament the replacement piece was
+    wearing, so a build with no transmog stays that way. Set-specific ornaments (the
+    item's own set appearance, an armor-type plug) are normally excluded — they're tied
+    to their armor — but with `include_set_ornament` we also carry those (used for class
+    items, where the user wants the set look preserved); Bungie rejects it if the new
+    piece can't wear it, which the reconciliation step reports. Exotic ornaments are
+    likewise excluded unless `include_exotic_ornament` — used when the replacement is
+    another copy of the SAME exotic (the optimizer only ever swaps exotic for exotic by
+    item hash), where the ornament is guaranteed to fit."""
     out: list[tuple[int, int]] = []
     for index, socket in enumerate(instance_sockets):
         plug_hash = socket.get("plugHash")
         if not plug_hash:
             continue
         definition = manifest.item(plug_hash)
-        if _is_shader(definition) or _is_universal_ornament(definition):
+        if _is_shader(definition) or _is_universal_ornament(definition) or _is_default_ornament(definition):
+            out.append((index, plug_hash))
+        elif include_exotic_ornament and _is_exotic_ornament(definition):
+            out.append((index, plug_hash))
+        elif include_set_ornament and definition is not None and definition.item_type == _ARMOR_ITEM_TYPE:
             out.append((index, plug_hash))
     return out

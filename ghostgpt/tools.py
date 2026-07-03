@@ -475,27 +475,35 @@ async def _try_insert(
 async def _reconcile(
     ctx: SessionContext, plan: list[tuple[str, int, int, str]]
 ) -> tuple[list[str], list[str]]:
-    """After all inserts, read the profile ONCE and check each planned (item, socket,
-    plug) against the item's actual current plug. This end-state read is the truth —
-    it reports what really landed rather than trusting the flaky per-insert responses.
-    Returns (applied labels, failed labels)."""
-    await asyncio.sleep(_SETTLE_SECONDS)
-    try:
-        raw = await ctx.service.get_profile(
-            ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
-        )
-    except BungieAPIError:
-        return [], [label for *_, label in plan]
-    data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+    """Confirm what actually landed by re-reading the profile and checking each planned
+    (item, socket, plug) against the item's real current plug. Bungie's profile is
+    eventually consistent, so a single read right after the writes still shows stale
+    data — we POLL with growing waits, marking each plan entry applied as soon as the
+    profile reflects it, until all are confirmed or we give up. Returns (applied, failed
+    labels); failures here are genuine (the plug really isn't socketed)."""
+    pending = list(plan)
     applied: list[str] = []
-    failed: list[str] = []
-    for instance_id, socket_index, plug_hash, label in plan:
-        sockets = data.get(instance_id, {}).get("sockets", [])
-        if socket_index < len(sockets) and sockets[socket_index].get("plugHash") == plug_hash:
-            applied.append(label)
-        else:
-            failed.append(label)
-    return applied, failed
+    for round_num in range(5):
+        await asyncio.sleep(_SETTLE_SECONDS * (round_num + 1))  # 2,4,6,8,10s
+        try:
+            raw = await ctx.service.get_profile(
+                ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
+            )
+        except BungieAPIError:
+            continue
+        data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
+        still_pending: list[tuple[str, int, int, str]] = []
+        for entry in pending:
+            instance_id, socket_index, plug_hash, label = entry
+            sockets = data.get(instance_id, {}).get("sockets", [])
+            if socket_index < len(sockets) and sockets[socket_index].get("plugHash") == plug_hash:
+                applied.append(label)
+            else:
+                still_pending.append(entry)
+        pending = still_pending
+        if not pending:
+            break
+    return applied, [label for *_, label in pending]
 
 
 def _equipped_armor_by_slot(ctx: SessionContext, raw: dict[str, Any], character_id: str) -> dict[str, str]:
@@ -517,22 +525,16 @@ def _equipped_armor_by_slot(ctx: SessionContext, raw: dict[str, Any], character_
 
 
 def _reserve_carried_mod_energy(
-    ctx: SessionContext,
-    raw: dict[str, Any],
-    character_id: str,
-    pieces: list[ArmorPiece],
-    exotic_slot: str,
+    ctx: SessionContext, raw: dict[str, Any], character_id: str, pieces: list[ArmorPiece]
 ) -> list[ArmorPiece]:
-    """Make each swapped slot's candidate pieces reserve the energy the old build's
-    functional mods will consume once carried over — so the optimizer only fits a stat
-    mod that leaves room for them (a piece with 3 surges = 9 energy can host at most a
-    minor stat mod, not a major). The exotic slot keeps its own reservation; its mods
-    aren't swapped."""
+    """Make each slot's candidate pieces reserve the energy the old build's functional
+    mods will consume once carried over — so the optimizer only fits a stat mod that
+    leaves room for them (a piece with 3 surges = 9 energy can host at most a minor stat
+    mod, not a major). Covers the exotic slot too: it can be swapped to a better-rolled
+    copy that inherits the old exotic's mods."""
     sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
     reserved: dict[str, int] = {}
     for slot, old_id in _equipped_armor_by_slot(ctx, raw, character_id).items():
-        if slot == exotic_slot:
-            continue
         old_sockets = sockets_data.get(old_id, {}).get("sockets", [])
         reserved[slot] = sum(
             definition.energy_cost
@@ -540,9 +542,7 @@ def _reserve_carried_mod_energy(
             if (definition := ctx.manifest.item(plug_hash)) is not None
         )
     return [
-        replace(p, reserved_energy=reserved[p.slot])
-        if not p.is_exotic and p.slot in reserved
-        else p
+        replace(p, reserved_energy=reserved[p.slot]) if p.slot in reserved else p
         for p in pieces
     ]
 
@@ -606,7 +606,23 @@ async def _apply_build_mods(
                 continue
             used += cost
             plan.append((piece.instance_id, index, plug_hash, f"{name} → {piece.name}"))
-        for index, plug_hash in cosmetics_in_sockets(old_sockets, manifest):
+        # For class items, also carry the set-specific ornament (the user wants their
+        # class-item look preserved), not just universal ornaments. For the exotic slot,
+        # carry the exotic's own ornament too — a swap there is always another copy of
+        # the same exotic (matched by item hash), so the ornament is guaranteed to fit.
+        cosmetics = cosmetics_in_sockets(
+            old_sockets,
+            manifest,
+            include_set_ornament=(piece.slot == "class"),
+            include_exotic_ornament=piece.is_exotic,
+        )
+        new_sockets = sockets_data.get(piece.instance_id, {}).get("sockets", [])
+        for index, plug_hash in cosmetics:
+            # Skip the write when the new piece already wears that exact plug (common
+            # when a bare piece's "Default Ornament" carries onto another bare piece) —
+            # socket inserts are slow and re-inserting the same plug errors stale (1679).
+            if index < len(new_sockets) and new_sockets[index].get("plugHash") == plug_hash:
+                continue
             plan.append(
                 (piece.instance_id, index, plug_hash, f"{manifest.item_name(plug_hash)} → {piece.name}")
             )
@@ -2131,11 +2147,12 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         which exotic.
 
         Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
-        super", "give me 100 health then melee". It moves the chosen legendaries onto the
-        guardian, equips them, sockets the stat mods needed to hit the target, AND carries
-        your old build's functional mods, shaders, and ornaments onto the swapped-in pieces
-        — so the guardian ends up build-ready and looking the same. (Socket writes are
-        slow, so this can take a moment.)
+        super", "give me 100 health then melee". It moves the chosen pieces onto the
+        guardian (including a better-rolled copy of the SAME equipped exotic, if one is
+        owned), equips them, sockets the stat mods needed to hit the target, AND carries
+        your old build's functional mods, shaders, and ornaments onto the swapped-in
+        pieces — exotic ornament included — so the guardian ends up build-ready and
+        looking the same. (Socket writes are slow, so this can take a moment.)
 
         - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
           goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a
@@ -2177,7 +2194,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
         # Reserve, per slot, the energy the old build's functional mods will need once
         # carried over, so the optimizer sizes each stat mod to actually fit alongside them.
-        pieces = _reserve_carried_mod_energy(ctx, raw, char.character_id, pieces, locked.slot)
+        pieces = _reserve_carried_mod_energy(ctx, raw, char.character_id, pieces)
 
         try:
             request = StatOptimizationRequest(

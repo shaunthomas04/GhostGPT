@@ -48,6 +48,7 @@ def armor_pieces_from_profile(
         definition = manifest.item(item_hash)
         if definition is None or definition.item_type != ARMOR_ITEM_TYPE:
             continue
+        # (item_hash is set on the piece below so the optimizer can group exotic copies.)
         slot = slot_for_bucket(definition.bucket_hash)
         if slot is None:
             continue
@@ -67,6 +68,7 @@ def armor_pieces_from_profile(
                 gear_tier=1,
                 energy_capacity=_energy_capacity(item_components, instance_id),
                 reserved_energy=_reserved_energy(manifest, item_components, instance_id),
+                item_hash=item_hash,
             )
         )
     return pieces

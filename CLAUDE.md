@@ -223,6 +223,7 @@ class BuildRequest(BaseModel):
 
 ## Future Vision (Backlog — Not Yet Scoped)
 
+- Immersive web UI: a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene (idle float, shell animation while thinking), with chat/inventory/build panels composed into the scene HUD-style (see README "Web UI vision")
 - Artifact perk recommendations by activity
 - Raid-specific and dungeon-specific build presets
 - PvP build recommendations with map/mode awareness

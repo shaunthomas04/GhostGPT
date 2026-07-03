@@ -80,6 +80,14 @@ pytest          # build engine tests — no LLM, no network, no API keys needed
 
 Phases 1–4 of the MVP (inventory assistant, inventory actions, loadout management, build generation) are implemented for the CLI, on the current Armor 3.0 stat system. The FastAPI/PostgreSQL/Redis/React service deployment from `CLAUDE.md` is the next milestone — the audit logger and service layer are already interface-driven so they can be swapped in.
 
+### Web UI vision
+
+The React frontend (`web/`) is not meant to be a plain chat box — the goal is a **visual masterpiece** that feels like standing inside a Destiny 2 scene:
+
+- A **3D Ghost rendered with Three.js** as the centerpiece — floating and bobbing idly, shell segments splaying open and spinning while the assistant is thinking, snapping shut when it answers, eye-light tracking activity like a real Ghost scanning the room.
+- A cinematic scene around it: Destiny-styled skybox, volumetric light shafts, drifting dust/particles, subtle camera parallax on mouse move.
+- The chat, inventory, and build results composed *into* the scene (HUD-style panels) rather than laid out beside it.
+
 ### Known limitations / still needs work
 
 The player-scouting activity trackers are functional but **not finished** — a few rely on Bungie data that is incomplete or inconsistent across accounts/eras, so numbers can diverge from third-party trackers.

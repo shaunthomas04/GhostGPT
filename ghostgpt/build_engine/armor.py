@@ -48,6 +48,7 @@ class ArmorPiece:
     gear_tier: int = 1
     energy_capacity: int = 10
     reserved_energy: int = 0
+    item_hash: int = 0  # the item's definition hash — all copies of one exotic share it
 
     def __post_init__(self) -> None:
         if self.slot not in ARMOR_SLOTS:
