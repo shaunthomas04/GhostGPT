@@ -90,6 +90,12 @@ The React frontend (`web/`) is not meant to be a plain chat box — the goal is 
 
 ### Known limitations / still needs work
 
+The stat optimizer works end to end (including moving/equipping exotics with mod + ornament carry-over), but has known gaps — tracked in detail in `CLAUDE.md` under "Stat Optimizer — Planned Work":
+
+- Network timeouts during the write pipeline (transfers / equips / socket inserts) need sturdier handling.
+- Tier 5 **tuning mods** and **artifice armor** aren't modeled in optimization yet.
+- Planned: let the user pick which **set bonus perks** (new tier-system armor sets) a build must include.
+
 The player-scouting activity trackers are functional but **not finished** — a few rely on Bungie data that is incomplete or inconsistent across accounts/eras, so numbers can diverge from third-party trackers.
 
 - **Nightfall / Grandmaster tracking is unverified and likely needs more work.** The Edge of Fate (July 2025) removed Grandmaster Nightfalls and replaced them with the Portal + GM Conquest system, so `nightfall_report` combines legacy GM Nightfall clears with current GM Conquest clears (detected by name from the live manifest). This logic hasn't been validated against a known-good source, and it's unclear whether the GM detection captures every current GM activity or counts them the way players expect. **Revisit and confirm the Grandmaster tracking before relying on it.**
