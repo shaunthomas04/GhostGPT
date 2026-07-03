@@ -11,7 +11,7 @@ import pytest
 from ghostgpt.build_engine.armor import ArmorPiece
 from ghostgpt.build_engine.armor_search import candidates_by_slot, prune_dominated
 from ghostgpt.build_engine.constraints import is_valid_set
-from ghostgpt.build_engine.mod_allocator import allocate, allocate_tuning
+from ghostgpt.build_engine.mod_allocator import allocate, allocate_artifice, allocate_tuning
 from ghostgpt.build_engine.optimizer import (
     BuildEngineError,
     StatOptimizationRequest,
@@ -31,6 +31,8 @@ def piece(
     item_hash: int = 0,
     tuning: tuple[tuple[str, str], ...] = (),
     balanced: bool = False,
+    artifice: bool = False,
+    artifice_current: str | None = None,
     **stats: int,
 ) -> ArmorPiece:
     return ArmorPiece(
@@ -44,6 +46,8 @@ def piece(
         item_hash=item_hash,
         tuning_trades=tuning,
         tuning_balanced=balanced,
+        is_artifice=artifice,
+        artifice_current=artifice_current,
     )
 
 
@@ -108,6 +112,38 @@ def test_allocate_tuning_prefers_balanced_when_ranking_by_total() -> None:
 
 def test_allocate_tuning_leaves_pieces_without_options_alone() -> None:
     stats, placements = allocate_tuning(
+        StatBlock.of(health=95), [piece("chest", "c")], (("health", 100),)
+    )
+    assert stats.get("health") == 95
+    assert placements == []
+
+
+# ── artifice allocation ───────────────────────────────────────────────────────
+
+
+def test_allocate_artifice_boosts_the_unmet_target() -> None:
+    # Health (goal met) then super (unmet): the free +3 goes to super.
+    p = piece("chest", "c", artifice=True)
+    stats, placements = allocate_artifice(
+        StatBlock.of(health=100, super=80), [p], (("health", 100), ("super", 100))
+    )
+    assert stats.get("super") == 83
+    assert placements == [("c", "super")]
+
+
+def test_allocate_artifice_keeps_the_current_forged_mod_on_ties() -> None:
+    # All targets met → every stat's +3 ranks the same (+3 total). The piece already
+    # has Melee Forged socketed, so that choice wins and no rewrite is needed.
+    p = piece("chest", "c", artifice=True, artifice_current="melee")
+    stats, placements = allocate_artifice(
+        StatBlock.of(health=100), [p], (("health", 100),)
+    )
+    assert stats.get("melee") == 3
+    assert placements == [("c", "melee")]
+
+
+def test_allocate_artifice_ignores_non_artifice_pieces() -> None:
+    stats, placements = allocate_artifice(
         StatBlock.of(health=95), [piece("chest", "c")], (("health", 100),)
     )
     assert stats.get("health") == 95
@@ -278,6 +314,32 @@ def test_prune_keeps_a_statier_piece_from_dominating_a_tuning_capable_one() -> N
     a = piece("arms", "a", health=30)
     b = piece("arms", "b", health=28, tuning=(("health", "melee"),))
     assert prune_dominated([a, b], ("health",)) == [a, b]
+
+
+def test_prune_keeps_an_artifice_piece_despite_lower_stats() -> None:
+    # `a` beats `b` on stats, but `b`'s artifice socket is a free +3 anywhere.
+    a = piece("arms", "a", health=30)
+    b = piece("arms", "b", health=28, artifice=True)
+    assert prune_dominated([a, b], ("health",)) == [a, b]
+
+
+def test_optimize_uses_artifice_to_win_and_records_the_placement() -> None:
+    # The plain chest has +2 more base health, but the artifice chest's free +3 nets
+    # past it. Both host the same stat mods, so artifice is the only difference.
+    inv = [
+        piece("helmet", "exo", exotic=True, health=10),
+        piece("arms", "arms"),
+        piece("chest", "plain", health=20),
+        piece("chest", "artifice", health=18, artifice=True),
+        piece("legs", "legs"),
+        piece("class", "class"),
+    ]
+    req = StatOptimizationRequest("titan", "exo", targets=(("health", 200),))
+    best = optimize(req, inv)[0]
+    chest = next(p for p in best.pieces if p.slot == "chest")
+    assert chest.instance_id == "artifice"
+    assert ("artifice", "health") in best.artifice_placements
+    assert best.as_dict()["artifice"] == [{"instance_id": "artifice", "stat": "health"}]
 
 
 def test_optimize_uses_tuning_to_win_and_records_the_placement() -> None:

@@ -44,7 +44,18 @@ class ArmorPiece:
     offers (+5/-5; verified live: a Tier 5 piece trades TOWARD one fixed stat, with all
     five other stats as the minus options). `tuning_balanced` is whether the +1-to-all
     Balanced Tuning plug is available. Both come from the socket's reusable plugs, so
-    lower-tier pieces without an unlocked tuning socket simply have no options."""
+    lower-tier pieces without an unlocked tuning socket simply have no options.
+
+    `is_artifice` marks legacy artifice armor (verified live: survived into Armor 3.0):
+    a zero-cost socket holding one "X Forged" mod — +3 to any single stat, the
+    optimizer's to re-choose. `artifice_current` is the stat of the Forged mod
+    currently socketed (None when the artifice socket is empty), used to prefer the
+    already-socketed choice on ties so no-op rewrites are avoided.
+
+    `artifice_locked` marks a legacy piece (most old exotics) whose artifice socket
+    exists but is still LOCKED — upgrading is an in-game material spend the API can't
+    (and shouldn't) do, so the engine never counts the +3; the tools layer instead
+    surfaces "upgrade this" advice when such a piece lands in a build."""
 
     instance_id: str
     name: str
@@ -58,6 +69,9 @@ class ArmorPiece:
     item_hash: int = 0  # the item's definition hash — all copies of one exotic share it
     tuning_trades: tuple[tuple[str, str], ...] = ()  # (plus_stat, minus_stat) options
     tuning_balanced: bool = False
+    is_artifice: bool = False
+    artifice_current: str | None = None  # stat of the Forged mod socketed now, if any
+    artifice_locked: bool = False  # artifice socket exists but needs the in-game upgrade
 
     def __post_init__(self) -> None:
         if self.slot not in ARMOR_SLOTS:

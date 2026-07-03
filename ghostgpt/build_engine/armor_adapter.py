@@ -26,10 +26,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Iterator
 
 from ghostgpt.build_engine.armor import ArmorPiece, slot_for_bucket
-from ghostgpt.build_engine.stat_calculator import STAT_HASH_TO_NAME, STAT_HASHES, StatBlock
+from ghostgpt.build_engine.stat_calculator import (
+    ARTIFICE_BONUS,
+    STAT_HASH_TO_NAME,
+    STAT_HASHES,
+    StatBlock,
+)
 
 if TYPE_CHECKING:
-    from ghostgpt.manifest import ManifestService
+    from ghostgpt.manifest import ItemDef, ManifestService
 
 ARMOR_ITEM_TYPE = 2
 TIER_TYPE_EXOTIC = 6
@@ -63,6 +68,7 @@ def armor_pieces_from_profile(
         if live.total() == 0:
             continue  # stats not returned for this instance — can't optimize it
         tuning = tuning_socket_options(manifest, item_components, instance_id)
+        artifice = artifice_socket_info(manifest, item_components, instance_id)
         pieces.append(
             ArmorPiece(
                 instance_id=instance_id,
@@ -77,6 +83,12 @@ def armor_pieces_from_profile(
                 item_hash=item_hash,
                 tuning_trades=tuning[1] if tuning else (),
                 tuning_balanced=tuning[2] if tuning else False,
+                is_artifice=artifice is not None,
+                artifice_current=artifice[1] if artifice else None,
+                artifice_locked=(
+                    artifice is None
+                    and has_locked_artifice_socket(manifest, item_components, instance_id)
+                ),
             )
         )
     return pieces
@@ -175,6 +187,73 @@ def _tuning_trade_pair(investment: dict[int, int]) -> tuple[str, str] | None:
 # +1-to-all investment shape, so shape alone can't identify the socket.)
 _TUNING_SOCKET_NAMES = frozenset({"balanced tuning", "empty tuning mod socket"})
 
+# The artifice intrinsic perk's display name (its plug marks a piece as artifice
+# even when the artifice mod socket itself is empty).
+_ARTIFICE_INTRINSIC = "artifice armor"
+
+# Plug names on a legacy piece whose artifice socket exists but is still locked
+# (verified live on old exotics): the socket shows "Locked Artifice Socket" with
+# "Upgrade to Artifice Armor" as its only option. Upgrading costs in-game materials,
+# so the engine only FLAGS it — it never counts the +3 or attempts the upgrade.
+_ARTIFICE_LOCKED_NAMES = frozenset({"locked artifice socket", "upgrade to artifice armor"})
+
+
+def has_locked_artifice_socket(
+    manifest: ManifestService, item_components: dict[str, Any], instance_id: str
+) -> bool:
+    """True when the piece has an artifice socket that still needs its in-game
+    upgrade (a "Locked Artifice Socket" / "Upgrade to Artifice Armor" plug)."""
+    for plug_hash in _socketed_plug_hashes(item_components, instance_id):
+        definition = manifest.item(plug_hash)
+        if definition is not None and definition.name.casefold() in _ARTIFICE_LOCKED_NAMES:
+            return True
+    return False
+
+
+def _artifice_mod_stat(definition: "ItemDef | None") -> str | None:
+    """The stat an artifice "X Forged" mod boosts (+3 to exactly one stat, and the
+    plug's type name says Artifice — the name guard keeps any other +3-shaped plug
+    from ever matching), or None if the plug isn't one."""
+    if definition is None or "artifice" not in definition.item_type_name.casefold():
+        return None
+    nonzero = {h: v for h, v in definition.investment_stats.items() if v}
+    if len(nonzero) != 1:
+        return None
+    ((stat_hash, value),) = nonzero.items()
+    if value != ARTIFICE_BONUS or stat_hash not in STAT_HASH_TO_NAME:
+        return None
+    return STAT_HASH_TO_NAME[stat_hash]
+
+
+def artifice_socket_info(
+    manifest: ManifestService, item_components: dict[str, Any], instance_id: str
+) -> tuple[int, str | None] | None:
+    """Find an item's artifice (+3 Forged) socket: (socket index, stat of the Forged
+    mod currently socketed or None if the socket is empty). None when the piece isn't
+    artifice.
+
+    Verified live: a socketed Forged mod identifies the socket directly. A piece with
+    an EMPTY artifice socket is recognized by its "Artifice Armor" intrinsic plug, and
+    the mod socket sits immediately before the intrinsic (reusablePlugs is empty for
+    it, so there's nothing better to key on) — a wrong index is rejected harmlessly at
+    insert time."""
+    sockets = (
+        item_components.get("sockets", {}).get("data", {})
+        .get(instance_id, {}).get("sockets", [])
+    )
+    intrinsic_index: int | None = None
+    for index, socket in enumerate(sockets):
+        plug_hash = socket.get("plugHash")
+        definition = manifest.item(plug_hash) if plug_hash else None
+        stat = _artifice_mod_stat(definition)
+        if stat is not None:
+            return index, stat
+        if definition is not None and definition.name.casefold() == _ARTIFICE_INTRINSIC:
+            intrinsic_index = index
+    if intrinsic_index is not None and intrinsic_index > 0:
+        return intrinsic_index - 1, None
+    return None
+
 
 def tuning_socket_options(
     manifest: ManifestService, item_components: dict[str, Any], instance_id: str
@@ -222,15 +301,19 @@ def tuning_socket_options(
 def _base_stats(
     manifest: ManifestService, item_components: dict[str, Any], instance_id: str, live: StatBlock
 ) -> StatBlock:
-    """Strip the swappable stat plugs (the current stat mod and tuning) off the live
-    stats, leaving the fixed base. Masterwork and the archetype roll don't match the
-    stat-mod/tuning shapes, so they're preserved."""
+    """Strip the swappable stat plugs (the current stat mod, tuning, and artifice
+    Forged mod) off the live stats, leaving the fixed base. Masterwork and the
+    archetype roll don't match any of those shapes, so they're preserved."""
     base = live
     for plug_hash in _socketed_plug_hashes(item_components, instance_id):
         definition = manifest.item(plug_hash)
         if definition is None or not definition.investment_stats:
             continue
-        if _is_stat_mod(definition.investment_stats) or _is_tuning(definition.investment_stats):
+        if (
+            _is_stat_mod(definition.investment_stats)
+            or _is_tuning(definition.investment_stats)
+            or _artifice_mod_stat(definition) is not None
+        ):
             base = base - StatBlock.from_hash_values(definition.investment_stats)
     return base
 

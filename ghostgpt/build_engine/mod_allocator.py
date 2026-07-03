@@ -23,6 +23,7 @@ stay available for later targets.
 from typing import TYPE_CHECKING, Iterable
 
 from ghostgpt.build_engine.stat_calculator import (
+    ARTIFICE_BONUS,
     STAT_MAX,
     STAT_MIN,
     STAT_NAMES,
@@ -43,6 +44,9 @@ StatTarget = tuple[str, int]
 # One piece's chosen tuning: (instance_id, plus_stat, minus_stat) for a +5/-5 trade,
 # or (instance_id, None, None) for Balanced Tuning (+1 to all six).
 TuningPlacement = tuple[str, str | None, str | None]
+
+# One artifice piece's chosen +3 Forged mod: (instance_id, stat).
+ArtificePlacement = tuple[str, str]
 
 
 def allocate(
@@ -127,5 +131,40 @@ def allocate_tuning(
             for stat, d in best_delta.items():
                 values[stat] += d
             placements.append(best_placement)
+
+    return StatBlock.of(**values), placements
+
+
+def allocate_artifice(
+    stats: StatBlock, pieces: Iterable["ArmorPiece"], targets: tuple[StatTarget, ...]
+) -> tuple[StatBlock, list[ArtificePlacement]]:
+    """Choose each artifice piece's +3 Forged mod on top of `stats`, chasing `targets`
+    the same way the scorer ranks. Unlike tuning, +3 to *something* always helps (it's
+    free total), so every artifice piece gets a placement; candidate stats are tried
+    with the piece's CURRENTLY socketed Forged stat first, then targets in priority
+    order, then the rest — so when several stats rank equally, the existing plug wins
+    and no rewrite happens. Returns the (pre-clamp) StatBlock and the placements."""
+    values = stats.as_dict()
+    placements: list[ArtificePlacement] = []
+
+    for piece in pieces:
+        if not piece.is_artifice:
+            continue
+        # Candidate order doubles as the tie-break (first strict max wins).
+        order = [s for s in (piece.artifice_current,) if s]
+        order += [stat for stat, _ in targets if stat not in order]
+        order += [s for s in STAT_NAMES if s not in order]
+
+        best_stat = order[0]
+        best_rank = None
+        for stat in order:
+            candidate = dict(values)
+            candidate[stat] += ARTIFICE_BONUS
+            rank = _tuning_rank(candidate, targets)
+            if best_rank is None or rank > best_rank:
+                best_rank, best_stat = rank, stat
+
+        values[best_stat] += ARTIFICE_BONUS
+        placements.append((piece.instance_id, best_stat))
 
     return StatBlock.of(**values), placements
