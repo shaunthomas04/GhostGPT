@@ -33,6 +33,7 @@ def piece(
     balanced: bool = False,
     artifice: bool = False,
     artifice_current: str | None = None,
+    set_hash: int = 0,
     **stats: int,
 ) -> ArmorPiece:
     return ArmorPiece(
@@ -44,6 +45,7 @@ def piece(
         base=StatBlock.of(**stats),
         energy_capacity=energy,
         item_hash=item_hash,
+        set_hash=set_hash,
         tuning_trades=tuning,
         tuning_balanced=balanced,
         is_artifice=artifice,
@@ -100,6 +102,20 @@ def test_allocate_tuning_never_robs_a_higher_priority_target() -> None:
     )
     assert stats.get("melee") == 100
     assert placements == []
+
+
+def test_allocate_tuning_prefers_a_trade_over_balanced_across_priorities() -> None:
+    # The live regression: targets health (priority 1) then weapons; the piece can
+    # only trade toward weapons. Balanced's +1 health must NOT beat the trade's +5
+    # weapons — magnitude of progress wins, priority order only breaks ties.
+    p = piece("helmet", "h", tuning=(("weapons", "grenade"),), balanced=True)
+    stats, placements = allocate_tuning(
+        StatBlock.of(health=129, weapons=79, grenade=30),
+        [p],
+        (("health", 150), ("weapons", 150)),
+    )
+    assert placements == [("h", "weapons", "grenade")]
+    assert stats.get("weapons") == 84
 
 
 def test_allocate_tuning_prefers_balanced_when_ranking_by_total() -> None:
@@ -291,6 +307,22 @@ def test_optimize_handles_a_huge_inventory_without_erroring() -> None:
     assert any(p.instance_id == "exo" for p in results[0].pieces)
 
 
+def test_optimize_never_swaps_copies_of_an_exotic_class_item() -> None:
+    # Exotic class items roll random Spirit perk columns, so a better-statted copy is
+    # NOT the same item — the equipped instance must stay, unlike other exotic slots.
+    inv = [
+        piece("class", "spirit_low", exotic=True, item_hash=555, health=5),
+        piece("class", "spirit_high", exotic=True, item_hash=555, health=30),
+        piece("helmet", "helmet"),
+        piece("arms", "arms"),
+        piece("chest", "chest"),
+        piece("legs", "legs"),
+    ]
+    req = StatOptimizationRequest("titan", "spirit_low", targets=(("health", 200),))
+    class_item = next(p for p in optimize(req, inv)[0].pieces if p.slot == "class")
+    assert class_item.instance_id == "spirit_low"
+
+
 def test_optimize_picks_the_best_rolled_copy_of_the_exotic() -> None:
     # Two copies of the same exotic (same item_hash); locked by the equipped (weaker) one,
     # but the engine considers all copies and should build with the better roll.
@@ -369,6 +401,88 @@ def test_optimize_rejects_a_non_exotic_or_missing_lock() -> None:
         optimize(StatOptimizationRequest("titan", "arms"), inv)  # "arms" isn't exotic
     with pytest.raises(BuildEngineError):
         optimize(StatOptimizationRequest("titan", "nope"), inv)  # not in inventory
+
+
+# ── armor sets (set-bonus system) ─────────────────────────────────────────────
+
+SET_A, SET_B = 111, 222
+
+
+def test_prune_keeps_a_requested_set_piece_despite_lower_stats() -> None:
+    # `a` beats `b` on stats, but `b` belongs to the requested set — set count
+    # outranks stats, so it must survive pruning.
+    a = piece("arms", "a", health=30)
+    b = piece("arms", "b", health=10, set_hash=SET_A)
+    assert prune_dominated([a, b], ("health",), (SET_A,)) == [a, b]
+
+
+def _set_inventory() -> list[ArmorPiece]:
+    """Per non-exotic slot: one statier loose piece, one SET_A piece; arms and legs
+    also have a SET_B piece."""
+    inv = [piece("helmet", "exo", exotic=True, health=10)]
+    for slot in ("arms", "chest", "legs", "class"):
+        inv.append(piece(slot, f"{slot}_loose", health=25))
+        inv.append(piece(slot, f"{slot}_a", health=15, set_hash=SET_A))
+    inv.append(piece("arms", "arms_b", health=12, set_hash=SET_B))
+    inv.append(piece("legs", "legs_b", health=12, set_hash=SET_B))
+    return inv
+
+
+def test_optimize_fills_four_slots_with_the_requested_set() -> None:
+    # Set count outranks stats: the four SET_A pieces win their slots even though the
+    # loose pieces roll 10 more health each.
+    req = StatOptimizationRequest(
+        "titan", "exo", targets=(("health", 200),), set_hashes=(SET_A,)
+    )
+    best = optimize(req, _set_inventory())[0]
+    names = {p.instance_id for p in best.pieces}
+    assert names == {"exo", "arms_a", "chest_a", "legs_a", "class_a"}
+    assert best.set_counts == ((SET_A, 4),)
+
+
+def test_optimize_degrades_gracefully_when_set_pieces_run_short() -> None:
+    # Only two SET_A pieces owned: wear both, fill the rest with the best stats.
+    inv = [p for p in _set_inventory() if p.instance_id not in ("chest_a", "class_a")]
+    req = StatOptimizationRequest(
+        "titan", "exo", targets=(("health", 200),), set_hashes=(SET_A,)
+    )
+    best = optimize(req, inv)[0]
+    names = {p.instance_id for p in best.pieces}
+    assert {"arms_a", "legs_a"} <= names
+    assert {"chest_loose", "class_loose"} <= names
+    assert best.set_counts == ((SET_A, 2),)
+
+
+def test_optimize_two_sets_takes_two_of_each() -> None:
+    # 2+2 (both 2-piece bonuses) must beat 4 of set A: min(4,2)+min(0,2)=2 < 2+2=4.
+    req = StatOptimizationRequest(
+        "titan", "exo", targets=(("health", 200),), set_hashes=(SET_A, SET_B)
+    )
+    best = optimize(req, _set_inventory())[0]
+    counts = dict(best.set_counts)
+    assert counts[SET_A] == 2 and counts[SET_B] == 2
+    # The B pieces occupy arms+legs, so A holds chest+class.
+    names = {p.instance_id for p in best.pieces}
+    assert {"arms_b", "legs_b", "chest_a", "class_a"} <= names
+
+
+def test_optimize_stats_break_ties_within_equal_set_counts() -> None:
+    # Two copies of a SET_A chest with different rolls: same set score, so the
+    # statier one wins.
+    inv = _set_inventory() + [piece("chest", "chest_a2", health=20, set_hash=SET_A)]
+    req = StatOptimizationRequest(
+        "titan", "exo", targets=(("health", 200),), set_hashes=(SET_A,)
+    )
+    best = optimize(req, inv)[0]
+    chest = next(p for p in best.pieces if p.slot == "chest")
+    assert chest.instance_id == "chest_a2"
+
+
+def test_request_rejects_too_many_or_duplicate_sets() -> None:
+    with pytest.raises(BuildEngineError):
+        StatOptimizationRequest("titan", "exo", set_hashes=(1, 2, 3))
+    with pytest.raises(BuildEngineError):
+        StatOptimizationRequest("titan", "exo", set_hashes=(1, 1))
 
 
 def test_request_rejects_unknown_stat_class_and_negative_target() -> None:

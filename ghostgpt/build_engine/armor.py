@@ -67,6 +67,7 @@ class ArmorPiece:
     energy_capacity: int = 10
     reserved_energy: int = 0
     item_hash: int = 0  # the item's definition hash — all copies of one exotic share it
+    set_hash: int = 0  # the armor set (set-bonus system) this piece belongs to; 0 = none
     tuning_trades: tuple[tuple[str, str], ...] = ()  # (plus_stat, minus_stat) options
     tuning_balanced: bool = False
     is_artifice: bool = False

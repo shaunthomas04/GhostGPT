@@ -27,11 +27,15 @@ LOCKED_ARTIFICE = 2012
 
 
 class StubManifest:
-    def __init__(self, defs: dict[int, ItemDef]) -> None:
+    def __init__(self, defs: dict[int, ItemDef], item_sets: dict[int, int] | None = None) -> None:
         self._defs = defs
+        self._item_sets = item_sets or {}
 
     def item(self, item_hash: int) -> ItemDef | None:
         return self._defs.get(item_hash)
+
+    def item_set(self, item_hash: int) -> int | None:
+        return self._item_sets.get(item_hash)
 
 
 def _armor(name: str, *, exotic: bool = False, cls: int = 0) -> ItemDef:

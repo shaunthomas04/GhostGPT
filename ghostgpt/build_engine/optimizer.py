@@ -58,12 +58,15 @@ class BuildEngineError(ValueError):
 
 
 def _cap_search_space(
-    slot_lists: list[list[ArmorPiece]], targets: tuple[StatTarget, ...]
+    slot_lists: list[list[ArmorPiece]],
+    targets: tuple[StatTarget, ...],
+    set_hashes: tuple[int, ...] = (),
 ) -> list[list[ArmorPiece]]:
     """Ensure the combinations stay under MAX_COMBINATIONS. If the Pareto-pruned lists
-    still multiply past the cap, keep only the top pieces per slot by relevance (targeted
-    stats, then total) — a graceful degradation, since the frontier is already pruned so
-    the trimmed pieces are the least promising for this request."""
+    still multiply past the cap, keep only the top pieces per slot by relevance
+    (requested-set membership first — set count outranks stats — then targeted stats,
+    then total) — a graceful degradation, since the frontier is already pruned so the
+    trimmed pieces are the least promising for this request."""
     if prod(len(options) for options in slot_lists) <= MAX_COMBINATIONS:
         return slot_lists
     free = [i for i, options in enumerate(slot_lists) if len(options) > 1]
@@ -71,8 +74,12 @@ def _cap_search_space(
         return slot_lists
     per_slot = max(1, int(MAX_COMBINATIONS ** (1 / len(free))))
 
-    def relevance(piece: ArmorPiece) -> tuple[int, int]:
-        return (sum(piece.base.get(stat) for stat, _ in targets), piece.base.total())
+    def relevance(piece: ArmorPiece) -> tuple[int, int, int]:
+        return (
+            1 if piece.set_hash in set_hashes else 0,
+            sum(piece.base.get(stat) for stat, _ in targets),
+            piece.base.total(),
+        )
 
     capped = list(slot_lists)
     for i in free:
@@ -88,12 +95,19 @@ class StatOptimizationRequest:
     pinned to it). `targets` is an ORDERED list of (stat, value) goals — the stats to aim
     for and the value to reach on each, most important first. The engine gets each stat
     as close to its goal as it can, in order (to "maximize" a stat, aim high, e.g. 200).
-    Stats are the six Armor 3.0 names."""
+    Stats are the six Armor 3.0 names.
+
+    `set_hashes` are the requested armor set(s) (set-bonus system) — at most two. Set
+    pieces are a GOAL ranked above the stat targets: one set aims for up to 4 pieces
+    (the 4-piece bonus), two sets aim for 2 of each (both 2-piece bonuses), always in
+    the four non-exotic slots. Like targets, this degrades gracefully — owning fewer
+    matching pieces just scores lower, it never empties the results."""
 
     class_name: str
     locked_exotic_instance_id: str
     targets: tuple[StatTarget, ...] = ()
     max_results: int = 5
+    set_hashes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.class_name not in {"titan", "hunter", "warlock"}:
@@ -103,6 +117,10 @@ class StatOptimizationRequest:
                 raise BuildEngineError(f"unknown stat {stat!r}; expected one of {STAT_NAMES}")
             if value < 0:
                 raise BuildEngineError(f"target for {stat!r} must be non-negative")
+        if len(self.set_hashes) > 2:
+            raise BuildEngineError("at most two armor sets can be requested")
+        if len(set(self.set_hashes)) != len(self.set_hashes):
+            raise BuildEngineError("duplicate armor set requested")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +134,8 @@ class BuildResult:
     mod_placements: tuple[ModPlacement, ...]
     tuning_placements: tuple[TuningPlacement, ...] = ()
     artifice_placements: tuple[ArtificePlacement, ...] = ()
+    # (set hash, pieces of it in this build) for each REQUESTED set, request order.
+    set_counts: tuple[tuple[int, int], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -135,12 +155,33 @@ class BuildResult:
                 {"instance_id": iid, "stat": stat}
                 for iid, stat in self.artifice_placements
             ],
+            "sets": [
+                {"set_hash": set_hash, "count": count}
+                for set_hash, count in self.set_counts
+            ],
         }
 
 
 def _mod_pool(pieces: tuple[ArmorPiece, ...]) -> list[int]:
     """The stat-mod value each piece can host given its spare energy (0 if none)."""
     return [(m[0] if (m := best_affordable_mod(p.available_energy)) else 0) for p in pieces]
+
+
+def _set_counts(
+    pieces: tuple[ArmorPiece, ...], set_hashes: tuple[int, ...]
+) -> tuple[tuple[int, int], ...]:
+    """(set hash, pieces of it in the build) for each requested set, request order."""
+    return tuple((s, sum(1 for p in pieces if p.set_hash == s)) for s in set_hashes)
+
+
+def _set_score(counts: tuple[tuple[int, int], ...], set_hashes: tuple[int, ...]) -> int:
+    """How well a build satisfies the requested sets, capped at what the bonuses can
+    use: one set counts up to 4 pieces (the 4-piece bonus); two sets count up to 2
+    each (both 2-piece bonuses). Ranked ABOVE the stat targets."""
+    if not set_hashes:
+        return 0
+    per_set_cap = 4 if len(set_hashes) == 1 else 2
+    return sum(min(count, per_set_cap) for _, count in counts)
 
 
 def optimize(
@@ -167,12 +208,14 @@ def optimize(
     # "max super") collapses to a few candidates per slot, which is what keeps the search
     # tractable no matter how large the vault is.
     relevant = tuple(dict.fromkeys(stat for stat, _ in request.targets))
-    by_slot = candidates_by_slot(pieces, request.class_name, locked, relevant)
+    by_slot = candidates_by_slot(
+        pieces, request.class_name, locked, relevant, request.set_hashes
+    )
     slot_lists = [by_slot[slot] for slot in ARMOR_SLOTS]
     if any(not options for options in slot_lists):
         return []  # a slot has no usable piece → can't assemble a set
 
-    slot_lists = _cap_search_space(slot_lists, request.targets)
+    slot_lists = _cap_search_space(slot_lists, request.targets, request.set_hashes)
 
     results: list[BuildResult] = []
     for combo in product(*slot_lists):
@@ -184,9 +227,15 @@ def optimize(
         final, artifice = allocate_artifice(tuned, combo, request.targets)
         results.append(
             BuildResult(
-                combo, final.clamped(), tuple(placements), tuple(tuning), tuple(artifice)
+                combo, final.clamped(), tuple(placements), tuple(tuning),
+                tuple(artifice), _set_counts(combo, request.set_hashes),
             )
         )
 
-    results.sort(key=lambda r: rank_key(r.stats, request.targets), reverse=True)
+    # Requested-set progress outranks the stat targets; stats break the ties.
+    results.sort(
+        key=lambda r: (_set_score(r.set_counts, request.set_hashes),)
+        + rank_key(r.stats, request.targets),
+        reverse=True,
+    )
     return results[: request.max_results]

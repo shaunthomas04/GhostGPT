@@ -81,6 +81,7 @@ def armor_pieces_from_profile(
                 energy_capacity=_energy_capacity(item_components, instance_id),
                 reserved_energy=_reserved_energy(manifest, item_components, instance_id),
                 item_hash=item_hash,
+                set_hash=manifest.item_set(item_hash) or 0,
                 tuning_trades=tuning[1] if tuning else (),
                 tuning_balanced=tuning[2] if tuning else False,
                 is_artifice=artifice is not None,

@@ -61,6 +61,12 @@ class ManifestService:
         self._raids: dict[str, set[int]] = {}       # raid name -> its activity hashes
         self._dungeons: dict[str, set[int]] = {}    # dungeon name -> its activity hashes
         self._grandmasters: dict[str, set[int]] = {}  # GM strike/conquest name -> hashes
+        # Armor sets (Edge of Fate set-bonus system): set hash -> display name, the
+        # inverted item hash -> set hash membership index, and each set's bonus perks
+        # as (required piece count, perk name, perk description).
+        self._set_names: dict[int, str] = {}
+        self._item_sets: dict[int, int] = {}
+        self._set_perks: dict[int, tuple[tuple[int, str, str], ...]] = {}
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -74,6 +80,11 @@ class ManifestService:
             (
                 self._activities, self._raids, self._dungeons, self._grandmasters
             ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
+            self._set_names, self._item_sets, self._set_perks = await self._load_item_sets(
+                client,
+                paths.get("DestinyEquipableItemSetDefinition"),
+                paths.get("DestinySandboxPerkDefinition"),
+            )
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
         # `items2-` cache carries armor-stat investment + energy cost (for the build
@@ -138,6 +149,58 @@ class ManifestService:
 
         return _group_activities(raw)
 
+    async def _load_item_sets(
+        self, client: httpx.AsyncClient, path: str | None, perks_path: str | None
+    ) -> tuple[dict[int, str], dict[int, int], dict[int, tuple[tuple[int, str, str], ...]]]:
+        """Load DestinyEquipableItemSetDefinition (the Edge-of-Fate armor sets with
+        2-piece/4-piece bonuses) down to {set hash: name}, the inverted
+        {item hash: set hash} membership index, and each set's bonus perks resolved to
+        (required count, perk name, perk description) via DestinySandboxPerkDefinition
+        — all cached on disk in one tiny file (~56 sets). The perk table is only
+        fetched while building the cache; the resolved strings are what's stored."""
+        if not path:
+            return {}, {}, {}
+        # equipsets2-: the original equipsets- cache lacked the resolved perk text.
+        cache_file = self._cache_dir / f"equipsets2-{self._version}.json"
+        if cache_file.exists():
+            raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
+        else:
+            full = await self._get_json(client, CONTENT_URL + path)
+            perk_defs: dict[str, Any] = {}
+            if perks_path:
+                perk_defs = await self._get_json(client, CONTENT_URL + perks_path)
+
+            def perk_text(perk_hash: int) -> tuple[str, str]:
+                dp = perk_defs.get(str(perk_hash), {}).get("displayProperties", {})
+                return dp.get("name", ""), dp.get("description", "")
+
+            raw = {}
+            for h, d in full.items():
+                name = d.get("displayProperties", {}).get("name", "")
+                if not name:
+                    continue
+                perks = [
+                    [p.get("requiredSetCount", 0), *perk_text(p.get("sandboxPerkHash", 0))]
+                    for p in d.get("setPerks", [])
+                ]
+                raw[h] = [name, d.get("setItems", []), perks]
+            for old in self._cache_dir.glob("equipsets*-*.json"):
+                old.unlink()
+            cache_file.write_text(json.dumps(raw))
+
+        set_names = {int(h): entry[0] for h, entry in raw.items()}
+        item_sets = {
+            int(item_hash): int(h) for h, entry in raw.items() for item_hash in entry[1]
+        }
+        set_perks = {
+            int(h): tuple(
+                (int(count), str(name), str(desc))
+                for count, name, desc in (entry[2] if len(entry) > 2 else [])
+            )
+            for h, entry in raw.items()
+        }
+        return set_names, item_sets, set_perks
+
     @staticmethod
     async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
         r = await client.get(url)
@@ -152,6 +215,18 @@ class ManifestService:
     def item_name(self, item_hash: int) -> str:
         d = self._items.get(item_hash)
         return d.name if d else f"[{item_hash}]"
+
+    def item_set(self, item_hash: int) -> int | None:
+        """The armor set this item belongs to (Edge-of-Fate set bonuses), or None."""
+        return self._item_sets.get(item_hash)
+
+    def set_name(self, set_hash: int) -> str:
+        return self._set_names.get(set_hash, f"[{set_hash}]")
+
+    def set_perks(self, set_hash: int) -> tuple[tuple[int, str, str], ...]:
+        """A set's bonus perks as (required piece count, perk name, description),
+        e.g. ((2, "Terminal Velocity", "Final blows..."), (4, "Power Loader", ...))."""
+        return self._set_perks.get(set_hash, ())
 
     def activity_name(self, activity_hash: int) -> str:
         return self._activities.get(activity_hash, f"[{activity_hash}]")

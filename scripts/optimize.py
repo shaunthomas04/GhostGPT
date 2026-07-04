@@ -3,9 +3,13 @@
     python -m scripts.optimize                       # hunter, 100 health + 100 melee
     python -m scripts.optimize hunter health:100 melee:100
     python -m scripts.optimize titan super:200        # maximize super
+    python -m scripts.optimize hunter super:200 "set:Techeun's Regalia"
+    python -m scripts.optimize hunter super:200 set:techsec "set:last discipline"
 
-Args: the class, then any number of "stat:value" goals IN PRIORITY ORDER. The six stats
-are weapons, health, class, grenade, super, melee. To maximize a stat, aim high (200).
+Args: the class, then any number of "stat:value" goals IN PRIORITY ORDER, plus up to two
+"set:Name" armor sets (fuzzy-matched; one set aims for 4 pieces, two sets for 2 each).
+The six stats are weapons, health, class, grenade, super, melee. To maximize a stat,
+aim high (200).
 
 ⚠️ This is the real tool: it TRANSFERS + EQUIPS armor and SOCKETS stat mods on your
 account (socket writes are slow, so give it a minute). Read-only inspection lives in the
@@ -26,7 +30,9 @@ from ghostgpt.tools import create_tools
 
 async def main() -> None:
     character_class = sys.argv[1] if len(sys.argv) > 1 else "hunter"
-    pairs = sys.argv[2:] or ["health:100", "melee:100"]
+    args = sys.argv[2:] or ["health:100", "melee:100"]
+    armor_sets = [a.split(":", 1)[1] for a in args if a.casefold().startswith("set:")]
+    pairs = [a for a in args if not a.casefold().startswith("set:")]
     try:
         targets = [
             {"stat": p.split(":")[0], "value": int(p.split(":")[1])} for p in pairs
@@ -55,9 +61,10 @@ async def main() -> None:
             membership_id=tokens["membership_id"],
         )
         optimize_stats = next(t for t in create_tools(ctx) if t.name == "optimize_stats")
-        print(f"Optimizing {character_class} for {targets} ...\n")
+        wants = f" with set(s) {armor_sets}" if armor_sets else ""
+        print(f"Optimizing {character_class} for {targets}{wants} ...\n")
         result = await optimize_stats.ainvoke(
-            {"targets": targets, "character_class": character_class}
+            {"targets": targets, "character_class": character_class, "armor_sets": armor_sets}
         )
         print(result)
 
