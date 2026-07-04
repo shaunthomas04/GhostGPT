@@ -13,8 +13,27 @@ Example interactions:
 - "Move Gjallarhorn to my Titan."
 - "Show duplicate weapons."
 - "Optimize for 100 health and 100 grenade."
+- "What's the god roll for Fatebringer?"
 - "Equip my best PvP setup."
 - "Build around Hazardous Propulsion."
+
+### Feature Status (updated 2026-07-04)
+
+| Feature | Status |
+|---|---|
+| God Roll Analysis (light.gg link lookup) | ✅ COMPLETE |
+| Stat Optimizer (`optimize_stats`) | ✅ COMPLETE |
+| Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — loadouts and full build generation still to come |
+| Activity Reports (player scouting) | 🚧 IN PROGRESS — GM tracking unverified; Iron Banner/per-playlist totals can diverge from third-party trackers |
+
+Keep this table and the README's "Feature Status" section in sync when a feature's
+state changes.
+
+### Repo Layout Note
+
+`functions/ghostgpt/` is a byte-for-byte mirror of `ghostgpt/` (cloud-functions
+deployment). Any change under `ghostgpt/` must be copied there too — verify with
+`diff -r -x __pycache__ ghostgpt functions/ghostgpt`.
 
 ### Stat System (Armor 3.0 — current sandbox)
 
@@ -174,10 +193,10 @@ backend/
 
 The build engine must be fully usable from a Python REPL or test without any LLM running.
 
-### Stat Optimizer — Planned Work (recorded 2026-07-02, not yet implemented)
+### Stat Optimizer — COMPLETE (all planned work landed; recorded 2026-07-02, finished 2026-07-04)
 
 Live testing confirmed the optimizer moves/equips exotic armor with mods + ornament
-carry-over. These are the known gaps to tackle next:
+carry-over. Every known gap from the original plan is now done:
 
 - ~~**Network timeout resilience.**~~ DONE (2026-07-03). Every write path now retries
   transient network errors (BungieAPIError status 0) with backoff, not just throttles:
@@ -219,6 +238,27 @@ carry-over. These are the known gaps to tackle next:
   random Spirit perk columns make copies non-interchangeable, so the engine never
   trades perks for stats there. Other exotic slots still swap to the best-rolled copy.
 
+### God Roll Analysis — COMPLETE (2026-07-04)
+
+The `god_roll` tool answers "what's the god roll for X?" with the weapon's light.gg
+page (where the community-voted PvE/PvP god rolls live). Design decisions:
+
+- **The agent never recites a god roll from memory** — perk metas shift with the
+  sandbox; the light.gg link is the source of truth (see agent prompt "GOD ROLLS").
+- `ManifestService.weapon_index()` maps display name → manifest hashes for EVERY
+  weapon in the game (not just owned), filtered to the three weapon equipment
+  buckets so dummy/display copies never match.
+- Name resolution reuses the shared fuzzy tiers (exact → substring → difflib,
+  cutoff 0.5). Misspellings resolve SILENTLY — the reply just uses the canonical
+  name, with no "closest match was..." call-out (user preference).
+- **Latest version wins**: reissues share a name across hashes, and hashes are
+  random — the newest definition has the highest manifest row `index` (Bungie
+  appends; verified live 2026-07-04: old/new Fatebringer = 23463/33334, and
+  max-hash picks the WRONG Messenger (Adept)). `ItemDef.index` carries this; the
+  stripped cache is `items3-` because of the added field.
+- Adept/Timelost/Harrowed variants (same name + " (…)" suffix) are linked
+  alongside the base weapon.
+
 ---
 
 ## Build Request Schema
@@ -240,24 +280,26 @@ class BuildRequest(BaseModel):
 
 ## MVP Scope
 
-### Phase 1 — Inventory Assistant
+(See "Feature Status" above for the current per-feature state.)
+
+### Phase 1 — Inventory Assistant (🚧 in progress, core working)
 - Bungie OAuth login
 - Inventory and vault retrieval
 - Item search ("Where is my Fatebringer?")
 - Filtered item queries ("Show void weapons")
 
-### Phase 2 — Inventory Actions
+### Phase 2 — Inventory Actions (🚧 in progress, core working)
 - Transfer items between characters and vault
 - Basic character management
 
-### Phase 3 — Loadout Management
+### Phase 3 — Loadout Management (not started)
 - Create and save loadouts
 - Equip saved loadouts
 - View current loadouts
 
-### Phase 4 — Build Generation
+### Phase 4 — Build Generation (✅ stat optimization complete; full BuildRequest flow pending)
 - Structured `BuildRequest` creation via LLM
-- Deterministic armor optimization
+- Deterministic armor optimization (✅ `optimize_stats` — done)
 - Full equipment automation from a natural language prompt
 
 ---
@@ -282,7 +324,7 @@ class BuildRequest(BaseModel):
 - Raid-specific and dungeon-specific build presets
 - PvP build recommendations with map/mode awareness
 - Usage analytics (most-used weapons, build performance tracking)
-- Weapon roll analysis (god roll scoring)
+- Weapon roll analysis (score the rolls the user OWNS against the god roll — the god-roll light.gg link lookup itself shipped 2026-07-04)
 - Vault cleanup recommendations (duplicates, low-roll flagging)
 - Build sharing (shareable URLs, community templates)
 - Team composition recommendations

@@ -15,6 +15,7 @@ Node mapping (CLAUDE.md):
   character_retrieval → get_characters
   inventory_retrieval → list_inventory / list_vault / list_postmaster /
                         search_item / inspect_item
+  weapon_knowledge    → god_roll (light.gg community god-roll link)
   equipment_transfer  → remove_item / remove_all_items / move_item /
                         pull_from_postmaster
   player_scouting     → scout_players / analyze_player / raid_report /
@@ -75,7 +76,7 @@ from ghostgpt.inventory import (
     SessionContext,
     refresh_profile,
 )
-from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON
+from ghostgpt.manifest import ITEM_TYPE_ARMOR, ITEM_TYPE_WEAPON, TIER_NAMES
 from ghostgpt.scouting_schemas import (
     ActivityResponse,
     ClearEntry,
@@ -136,6 +137,9 @@ _MAX_LIST_LINES = 120
 _FUZZY_CUTOFF = 0.5   # difflib floor when guessing a misheard/mistyped item or class
 _PERK_CUTOFF = 0.6    # slightly stricter for perks (more, shorter candidates)
 
+# A weapon's light.gg database page — where the community-voted god rolls live.
+_LIGHT_GG_ITEM_URL = "https://www.light.gg/db/items/{item_hash}"
+
 # Bungie signals a full destination either by error code or message text.
 _NO_ROOM_CODES = {1642}  # PlatformErrorCodes.DestinyNoRoomInDestination
 _NO_ROOM_HINTS = ("no room", "no spaces", "no space")
@@ -184,6 +188,13 @@ def _resolve_item_name(ctx: SessionContext, query: str) -> str | None:
     """Best-effort match of a query to an item the Guardian owns (weapons and
     armor alike)."""
     return _fuzzy_resolve(query, [entry.name for entry in ctx.item_index.values()])
+
+
+def _weapon_family(name: str) -> str:
+    """A weapon's family name with any variant suffix dropped — "The Messenger
+    (Adept)" -> "the messenger" — so Adept/Timelost/Harrowed flavors group with
+    their base weapon."""
+    return name.split(" (")[0].strip().casefold()
 
 
 # ── Stat-optimization parsing/formatting (build engine tool) ──────────────────
@@ -1471,6 +1482,53 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return "\n".join(_item_line(ctx, e) for e in matches[:50])
 
     @tool
+    async def god_roll(weapon: str) -> str:
+        """Get the light.gg page for a weapon — where the community-voted god rolls
+        (best PvE and PvP perk combinations) live. Matches the name against EVERY
+        weapon in the game, owned or not, tolerant of typos and voice transcription —
+        pass your best guess. Returns the weapon's exact name, its type, the light.gg
+        link, and links for any Adept/Timelost/Harrowed variants. Use for any
+        "god roll / best roll / best perks for X" question."""
+        index = ctx.manifest.weapon_index()
+        if not index:
+            return "The weapon database isn't loaded yet — try again in a moment."
+        match = _fuzzy_resolve(weapon, list(index))
+        if match is None:
+            return (
+                f"I couldn't match '{weapon}' to any Destiny 2 weapon — "
+                "double-check the name."
+            )
+
+        def canonical_hash(name: str) -> int:
+            # A name can span several manifest hashes (reissues/reprints); light.gg
+            # shows the god roll on each of them, but the perk pools differ, so link
+            # the LATEST version: highest tier, then newest definition (highest
+            # manifest row index — Bungie appends new definitions), then hash.
+            def rank(item_hash: int) -> tuple[int, int, int]:
+                d = ctx.manifest.item(item_hash)
+                return (d.tier_type if d else 0, d.index if d else 0, item_hash)
+
+            return max(index[name], key=rank)
+
+        picked = canonical_hash(match)
+        definition = ctx.manifest.item(picked)
+        tier = TIER_NAMES.get(definition.tier_type, "") if definition else ""
+        kind = definition.item_type_name if definition else ""
+        descriptor = " ".join(part for part in (tier, kind) if part)
+
+        lines = [match + (f" — {descriptor}" if descriptor else "")]
+        lines.append(f"God roll: {_LIGHT_GG_ITEM_URL.format(item_hash=picked)}")
+        variants = sorted(
+            name for name in index
+            if name != match and _weapon_family(name) == _weapon_family(match)
+        )
+        for variant in variants:
+            lines.append(
+                f"{variant}: {_LIGHT_GG_ITEM_URL.format(item_hash=canonical_hash(variant))}"
+            )
+        return "\n".join(lines)
+
+    @tool
     async def list_inventory(character_class: str = "", filter_term: str = "") -> str:
         """List items on characters (equipped and unequipped). Optionally limit to one
         class ("titan"/"hunter"/"warlock") and/or filter by a term matched against
@@ -2426,6 +2484,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         get_characters,
         search_item,
         inspect_item,
+        god_roll,
         list_inventory,
         list_vault,
         list_postmaster,
