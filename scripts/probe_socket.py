@@ -51,9 +51,12 @@ def _sibling_stat_mod(manifest, current_hash):
 
 
 async def _plug_in_socket(service, tokens, instance_id, index):
-    """Re-read what plug is currently in a socket (source of truth, not the HTTP reply)."""
+    """Re-read what plug is currently in a socket (source of truth, not the HTTP reply).
+    Sockets alone come back empty — Bungie only fills itemComponents for items
+    enumerated by an inventory component in the same request."""
     raw = await service.get_profile(
-        tokens["membership_type"], tokens["membership_id"], [COMPONENT_ITEM_SOCKETS]
+        tokens["membership_type"], tokens["membership_id"],
+        [COMPONENT_CHARACTER_EQUIPMENT, COMPONENT_ITEM_SOCKETS],
     )
     socks = (
         raw.get("itemComponents", {}).get("sockets", {}).get("data", {})

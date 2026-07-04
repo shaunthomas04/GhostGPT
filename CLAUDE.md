@@ -140,6 +140,12 @@ Graph state must be strongly typed using Pydantic models. Favor deterministic wo
   equips happen as the deliberate result of a build/optimization. Socketing stat mods is
   NOT available via the API, so the optimizer equips the armor and tells the user which
   mods to socket manually.
+- **Item components are join-only (verified live 2026-07-04):** `GetProfile` fills
+  `itemComponents` (sockets, stats, …) only for items enumerated by an inventory
+  component (102/201/205) in the SAME request. A sockets-only read returns EMPTY data —
+  this once made the optimizer's reconcile step report every socket write as failed
+  when all of them had actually landed. Always pair item components with the inventory
+  components.
 - Transfers are reversible and low-risk, so no confirmation workflow is required.
 - **All write actions must be logged.** Maintain audit trails in PostgreSQL.
 - Surface planned actions to the user when the request involves multiple transfers or a full loadout swap.
@@ -173,16 +179,22 @@ The build engine must be fully usable from a Python REPL or test without any LLM
 Live testing confirmed the optimizer moves/equips exotic armor with mods + ornament
 carry-over. These are the known gaps to tackle next:
 
-- **Network timeout resilience.** Live runs hit network timeouts in the write pipeline
-  (transfers, `EquipItems`, socket inserts). Needs sturdier timeout/retry/backoff
-  handling, and ideally a resumable insert plan so a mid-run failure doesn't leave the
-  build half-applied.
+- ~~**Network timeout resilience.**~~ DONE (2026-07-03). Every write path now retries
+  transient network errors (BungieAPIError status 0) with backoff, not just throttles:
+  transfers, `EquipItems`, postmaster pulls (`_retryable_write`); socket inserts and
+  reads already did. A timed-out write that actually landed surfaces as a per-item
+  problem, never an aborted run. Re-running `optimize_stats` is the resume path: the
+  skip-if-already-socketed guards mean a second run only redoes what's missing.
 - ~~**Tier 5 tuning mods.**~~ DONE (2026-07-03). Data-driven per piece: the adapter
   reads `gearTier` from the instance component and each piece's tuning options from its
   tuning socket's reusable plugs (verified live: legendaries trade toward ONE fixed
   stat; exotic class items offer all 30 trades; lower tiers show the socket locked).
   `mod_allocator.allocate_tuning` greedily picks each piece's trade/Balanced toward the
   targets, pruning is tuning-aware, and `_apply_build_mods` sockets the plugs.
+  Tuning options are judged by TOTAL capped progress toward all targets first, with the
+  scorer's priority order only as tie-break — under strict lexicographic ranking,
+  Balanced's +1 to the top target wrongly beat a +5 trade toward a lower target
+  (live-verified regression, fixed 2026-07-04).
 - ~~**Artifice armor.**~~ DONE (2026-07-03). Legacy artifice pieces (including upgraded
   exotics) keep a zero-cost +3 socket — the six "X Forged" mods, renamed to Armor 3.0
   stats — plus an "Artifice Armor" intrinsic. The adapter detects the socket (Forged
@@ -190,9 +202,22 @@ carry-over. These are the known gaps to tackle next:
   there), strips the socketed Forged from `base`, `allocate_artifice` re-aims the free
   +3 at the targets (preferring the current plug on ties, so no no-op writes), pruning
   is artifice-aware, and `_apply_build_mods` sockets the chosen Forged plug.
-- **Set bonus perks (user-selectable).** New tier-system armor sets grant set-bonus
-  perks (2-piece/4-piece). Let the user say which set bonuses a build must include, and
-  have the engine constrain candidate sets / score accordingly.
+- ~~**Set bonus perks (user-selectable).**~~ DONE (2026-07-03). The manifest loads
+  `DestinyEquipableItemSetDefinition` (56 sets, cached small) and indexes item → set;
+  `ArmorPiece.set_hash` carries membership. `optimize_stats` takes `armor_sets` (max
+  two, fuzzy-matched against the sets the user owns for that class): one set aims for
+  up to 4 pieces (4-piece bonus), two sets aim for 2 each (both 2-piece bonuses), all
+  in the non-exotic slots. Set count ranks ABOVE the stat targets (pruning and the
+  search-space cap are set-aware); owning fewer pieces degrades gracefully and the
+  report says what was achieved ("Techeun's Regalia ×3 (2-piece bonus active — aimed
+  for 4...)"). Unmatched set names return the list of sets the user owns. The report
+  also lists each set's 2-piece/4-piece perks (name + description, resolved from
+  `DestinySandboxPerkDefinition` into the `equipsets2-` cache) with active/inactive
+  status, so the agent explains what the bonuses do.
+- ~~**Exotic class item safety.**~~ DONE (2026-07-04). Exotic class items
+  (Relativism/Solipsism/Stoicism) are pinned to the EXACT equipped instance — their
+  random Spirit perk columns make copies non-interchangeable, so the engine never
+  trades perks for stats there. Other exotic slots still swap to the best-rolled copy.
 
 ---
 

@@ -92,8 +92,9 @@ The React frontend (`web/`) is not meant to be a plain chat box — the goal is 
 
 The stat optimizer works end to end (including moving/equipping exotics with mod + ornament carry-over), but has known gaps — tracked in detail in `CLAUDE.md` under "Stat Optimizer — Planned Work":
 
-- Network timeouts during the write pipeline (transfers / equips / socket inserts) need sturdier handling.
-- Tier 5 **tuning mods** and **artifice armor** are both supported — the optimizer picks and sockets each piece's +5/−5 trade (or Balanced Tuning) and each artifice piece's free +3 Forged mod.
+- Tier 5 **tuning mods** and **artifice armor** are both supported — the optimizer picks and sockets each piece's +5/−5 trade (or Balanced Tuning) and each artifice piece's free +3 Forged mod. Write paths retry transient network errors with backoff; re-running an optimization only redoes whatever didn't land.
+- **Armor set bonuses**: ask for up to two sets by name ("optimize for max super using the Last Discipline set") — one set aims for its 4-piece bonus, two sets for both 2-piece bonuses, ranked above the stat goals and degrading gracefully when you own fewer pieces. The report explains each tier's bonus perk and whether it's active.
+- **Exotic class items are never copy-swapped** — their random Spirit perk rolls make copies non-interchangeable, so the optimizer keeps the exact instance you have equipped (other exotics still upgrade to your best-rolled copy).
 - Planned: let the user pick which **set bonus perks** (new tier-system armor sets) a build must include.
 
 The player-scouting activity trackers are functional but **not finished** — a few rely on Bungie data that is incomplete or inconsistent across accounts/eras, so numbers can diverge from third-party trackers.

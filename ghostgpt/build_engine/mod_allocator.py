@@ -91,13 +91,30 @@ def _tuning_rank(values: dict[str, int], targets: tuple[StatTarget, ...]) -> tup
     )
 
 
+def _tuning_option_key(
+    values: dict[str, int], targets: tuple[StatTarget, ...]
+) -> tuple[int, ...]:
+    """How good a tuning outcome is: TOTAL capped progress toward all targets first
+    (so a +5 trade toward ANY requested stat beats Balanced's +1s — magnitude wins),
+    then the scorer's priority-ordered rank as the tie-break (so a trade never robs a
+    higher-priority target to feed a lower one, and totals settle the rest).
+
+    This deliberately differs from the scorer's strict priority ordering: ranking
+    builds lexicographically is right, but choosing a socket by it made "+1 to the top
+    target" (Balanced) beat "+5 to the second target" (a trade) — technically ordered,
+    humanly wrong (verified on a live run that Balanced-spammed a health+weapons ask)."""
+    clamped = {s: min(STAT_MAX, max(STAT_MIN, v)) for s, v in values.items()}
+    progress = sum(min(clamped[stat], goal) for stat, goal in targets)
+    return (progress,) + _tuning_rank(values, targets)
+
+
 def allocate_tuning(
     stats: StatBlock, pieces: Iterable["ArmorPiece"], targets: tuple[StatTarget, ...]
 ) -> tuple[StatBlock, list[TuningPlacement]]:
     """Choose each piece's tuning (one of its +5/-5 trades, Balanced, or nothing) on
-    top of `stats`, chasing `targets` the same way the scorer ranks. Pieces are
-    processed in order and each takes the option that strictly improves the rank key
-    the most — ties keep the socket empty, so no-op plugs are never socketed.
+    top of `stats`, chasing `targets`. Pieces are processed in order and each takes
+    the option that strictly improves `_tuning_option_key` the most — ties keep the
+    socket empty, so no-op plugs are never socketed.
     Returns the resulting (pre-clamp) StatBlock and the placements."""
     values = stats.as_dict()
     placements: list[TuningPlacement] = []
@@ -105,7 +122,7 @@ def allocate_tuning(
     for piece in pieces:
         if not piece.tuning_trades and not piece.tuning_balanced:
             continue
-        best_rank = _tuning_rank(values, targets)
+        best_key = _tuning_option_key(values, targets)
         best_delta: dict[str, int] | None = None
         best_placement: TuningPlacement | None = None
 
@@ -123,9 +140,9 @@ def allocate_tuning(
             candidate = dict(values)
             for stat, d in delta.items():
                 candidate[stat] += d
-            rank = _tuning_rank(candidate, targets)
-            if rank > best_rank:
-                best_rank, best_delta, best_placement = rank, delta, placement
+            key = _tuning_option_key(candidate, targets)
+            if key > best_key:
+                best_key, best_delta, best_placement = key, delta, placement
 
         if best_delta is not None and best_placement is not None:
             for stat, d in best_delta.items():

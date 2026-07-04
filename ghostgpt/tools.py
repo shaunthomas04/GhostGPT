@@ -58,9 +58,12 @@ from ghostgpt.build_engine.stat_calculator import (
     stat_mod_cost,
 )
 from ghostgpt.bungie_service import (
+    COMPONENT_CHARACTER_EQUIPMENT,
+    COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTERS,
     COMPONENT_ITEM_SOCKETS,
     COMPONENT_METRICS,
+    COMPONENT_PROFILE_INVENTORY,
     BungieAPIError,
 )
 from ghostgpt.config import settings
@@ -213,6 +216,51 @@ def _goal_pairs(targets: "list[StatGoal] | None") -> tuple[tuple[str, int], ...]
     return tuple(out)
 
 
+def _resolve_armor_sets(
+    requested: list[str], owned: dict[str, int]
+) -> tuple[tuple[int, ...], list[str]]:
+    """Fuzzy-match the user's set names against the sets they own pieces of
+    (`owned`: canonical set name -> set hash). Returns (matched hashes in request
+    order, unmatched names). Duplicate matches collapse to one."""
+    hashes: list[int] = []
+    unmatched: list[str] = []
+    for name in requested:
+        match = _fuzzy_resolve(name, list(owned))
+        if match is None:
+            unmatched.append(name)
+        elif owned[match] not in hashes:
+            hashes.append(owned[match])
+    return tuple(hashes), unmatched
+
+
+def _set_summary(
+    build: BuildResult,
+    set_names: dict[int, str],
+    set_perks: dict[int, tuple[tuple[int, str, str], ...]] | None = None,
+) -> str:
+    """Describe how much of each requested set the build achieved, which bonus tiers
+    that activates, and WHAT each bonus perk does (so the agent can explain them to
+    the player) — including the graceful shortfall wording."""
+    if not build.set_counts:
+        return ""
+    per_set_goal = 4 if len(build.set_counts) == 1 else 2
+    lines = []
+    for set_hash, count in build.set_counts:
+        name = set_names.get(set_hash, f"[{set_hash}]")
+        bonus = (
+            "4-piece bonus active" if count >= 4
+            else "2-piece bonus active" if count >= 2
+            else "no set bonus"
+        )
+        note = f" — aimed for {per_set_goal}, this is the most your armor allows" if count < per_set_goal else ""
+        line = f"{name} ×{count} ({bonus}{note})"
+        for required, perk_name, description in (set_perks or {}).get(set_hash, ()):
+            status = "active" if count >= required else "NOT active"
+            line += f"\n  {required}-piece [{status}] {perk_name}: {description}"
+        lines.append(line)
+    return "Set pieces: " + "; ".join(lines)
+
+
 def _format_equipped(
     class_name: str,
     locked_name: str,
@@ -221,6 +269,8 @@ def _format_equipped(
     equip_problems: list[str],
     applied: list[str],
     problems: list[str],
+    already: list[str] | None = None,
+    set_summary: str = "",
 ) -> str:
     """Report the optimization plus what was equipped and what mods/look actually landed
     (confirmed by the reconciliation read)."""
@@ -230,9 +280,17 @@ def _format_equipped(
         f"Optimized your {class_name.title()} stats (kept {locked_name} equipped), "
         "equipped the best set, and carried over your mods and look.",
         f"Target stats: {stat_str} (total {build.stats.total()}).",
-        f"Equipped: {', '.join(equipped) if equipped else 'no armor changes were needed'}.",
-        f"Applied ({len(applied)}): {', '.join(applied) if applied else 'nothing'}.",
     ]
+    if set_summary:
+        lines.append(set_summary)
+    lines += [
+        f"Equipped: {', '.join(equipped) if equipped else 'no armor changes were needed'}.",
+        f"Applied ({len(applied)}): {', '.join(applied) if applied else 'nothing new'}.",
+    ]
+    if already:
+        lines.append(
+            f"Already in place ({len(already)}): " + ", ".join(already) + "."
+        )
     issues = equip_problems + problems
     if issues:
         lines.append(f"Couldn't apply ({len(issues)}): " + "; ".join(issues) + ".")
@@ -324,10 +382,20 @@ def _is_no_room(exc: BungieAPIError) -> bool:
     return any(hint in message for hint in _NO_ROOM_HINTS)
 
 
+def _retryable_write(exc: BungieAPIError) -> bool:
+    """Whether a failed write is worth retrying: Bungie throttles, and transient
+    network errors (status 0 — the service layer's marker for a transport error or
+    timeout). If a timed-out write actually LANDED server-side, the retry just fails
+    with a state error ("item not there" / "already equipped"), which surfaces as a
+    per-item problem instead of aborting the whole run — the reconcile/report steps
+    keep the outcome honest either way."""
+    return exc.is_throttled or exc.status == 0
+
+
 async def _transfer(
     ctx: SessionContext, entry: IndexedItem, character_id: str, to_vault: bool
 ) -> None:
-    """One TransferItem call, honoring Bungie throttle requests with retry."""
+    """One TransferItem call, retrying throttles and transient network errors."""
     for attempt in range(settings.transfer_max_retries + 1):
         try:
             await ctx.service.transfer_item(
@@ -339,7 +407,7 @@ async def _transfer(
             )
             return
         except BungieAPIError as exc:
-            if exc.is_throttled and attempt < settings.transfer_max_retries:
+            if _retryable_write(exc) and attempt < settings.transfer_max_retries:
                 wait = max(exc.throttle_seconds, settings.transfer_delay_seconds) * (attempt + 1)
                 await asyncio.sleep(wait)
                 continue
@@ -388,13 +456,14 @@ async def _move_many(
 
 
 async def _equip_set(ctx: SessionContext, instance_ids: list[str], character_id: str) -> dict:
-    """Equip a set of items on a character in one EquipItems call, honoring Bungie
-    throttle requests with retry. Returns Bungie's equip result."""
+    """Equip a set of items on a character in one EquipItems call, retrying throttles
+    and transient network errors (EquipItems is idempotent — re-equipping an already
+    equipped set is harmless). Returns Bungie's equip result."""
     for attempt in range(settings.transfer_max_retries + 1):
         try:
             return await ctx.service.equip_items(instance_ids, character_id, ctx.membership_type)
         except BungieAPIError as exc:
-            if exc.is_throttled and attempt < settings.transfer_max_retries:
+            if _retryable_write(exc) and attempt < settings.transfer_max_retries:
                 wait = max(exc.throttle_seconds, settings.transfer_delay_seconds) * (attempt + 1)
                 await asyncio.sleep(wait)
                 continue
@@ -466,23 +535,28 @@ _EQUIP_SETTLE_SECONDS = 10.0
 
 async def _try_insert(
     ctx: SessionContext, instance_id: str, character_id: str, plug_hash: int, socket_index: int
-) -> None:
+) -> str | None:
     """Fire one socket insert, retrying only the transient stale-item/timeout/throttle
     errors with a plain backoff. We deliberately do NOT re-read the profile between
     attempts — hammering an item with read+write churn keeps it 'in flight' and stale
     (this is what made prior runs flaky). Whether each write actually landed is checked
-    once at the end by `_reconcile`, since Bungie's writes are eventually consistent."""
+    once at the end by `_reconcile`, since Bungie's writes are eventually consistent.
+    Returns the last Bungie error message (so genuinely failed inserts can be explained
+    in the report), or None if an attempt was accepted."""
+    error: str | None = None
     for attempt in range(3):
         try:
             await ctx.service.insert_socket_plug_free(
                 instance_id, plug_hash, socket_index, character_id, ctx.membership_type,
                 timeout=_INSERT_TIMEOUT,
             )
-            return
+            return None
         except BungieAPIError as exc:
+            error = str(exc)
             if not (exc.status in (0, _STALE_ITEM) or exc.is_throttled):
-                return  # e.g. "requirements not met" (energy) — retrying won't help
+                break  # e.g. "requirements not met" (energy) — retrying won't help
             await asyncio.sleep(_SETTLE_SECONDS * (attempt + 1))
+    return error
 
 
 async def _reconcile(
@@ -493,14 +567,25 @@ async def _reconcile(
     eventually consistent, so a single read right after the writes still shows stale
     data — we POLL with growing waits, marking each plan entry applied as soon as the
     profile reflects it, until all are confirmed or we give up. Returns (applied, failed
-    labels); failures here are genuine (the plug really isn't socketed)."""
+    labels); failures here are genuine (the plug really isn't socketed).
+
+    The read MUST include the inventory components alongside sockets: Bungie only
+    populates itemComponents for items enumerated by an inventory component in the SAME
+    request, so a sockets-only read comes back empty and would report every write as
+    failed (verified live)."""
+    components = [
+        COMPONENT_PROFILE_INVENTORY,
+        COMPONENT_CHARACTER_INVENTORIES,
+        COMPONENT_CHARACTER_EQUIPMENT,
+        COMPONENT_ITEM_SOCKETS,
+    ]
     pending = list(plan)
     applied: list[str] = []
     for round_num in range(5):
         await asyncio.sleep(_SETTLE_SECONDS * (round_num + 1))  # 2,4,6,8,10s
         try:
             raw = await ctx.service.get_profile(
-                ctx.membership_type, ctx.membership_id, [COMPONENT_ITEM_SOCKETS]
+                ctx.membership_type, ctx.membership_id, components
             )
         except BungieAPIError:
             continue
@@ -568,13 +653,25 @@ async def _apply_build_mods(
     leftover energy) and its shaders/ornaments; then reconcile against a fresh read. Builds a single insert PLAN, fires them sequentially with light retries, and
     reports what actually landed. `raw` is the PRE-equip profile — it holds the old
     equipped build's mods and every piece's socket layout (layouts don't change when a
-    piece is equipped). Returns (applied labels, problem labels)."""
+    piece is equipped). A planned plug the piece ALREADY wears is not re-written (the
+    writes are slow and re-inserting errors stale) — it's reported in the `already`
+    list instead, so a resumed/re-run optimization reads as "done", not "failed".
+    Returns (applied labels, already-in-place labels, problem labels)."""
     manifest = ctx.manifest
     sockets_data = raw.get("itemComponents", {}).get("sockets", {}).get("data", {})
     old_by_slot = _equipped_armor_by_slot(ctx, raw, character_id)
 
     plan: list[tuple[str, int, int, str]] = []  # (instance_id, socket_index, plug_hash, label)
+    already: list[str] = []
     problems: list[str] = []
+
+    def plan_insert(instance_id: str, index: int, plug_hash: int, label: str) -> None:
+        """Queue one insert — unless the piece already wears that exact plug there."""
+        current = sockets_data.get(instance_id, {}).get("sockets", [])
+        if index < len(current) and current[index].get("plugHash") == plug_hash:
+            already.append(label)
+            return
+        plan.append((instance_id, index, plug_hash, label))
 
     # 1) Stat mods — attribute each placement to a piece by mod capacity, socket at 0.
     plug_map = stat_mod_plug_hashes(manifest)
@@ -599,7 +696,7 @@ async def _apply_build_mods(
         if index is None:
             problems.append(f"{piece.name}: couldn't locate its stat-mod socket")
             continue
-        plan.append((piece.instance_id, index, plug_hash, f"+{value} {stat} on {piece.name}"))
+        plan_insert(piece.instance_id, index, plug_hash, f"+{value} {stat} on {piece.name}")
         stat_energy[piece.instance_id] = stat_energy.get(piece.instance_id, 0) + stat_mod_cost(value == 10)
 
     # 1b) Tuning — socket each piece's chosen tuning plug (0 energy, so no budget math).
@@ -620,11 +717,7 @@ async def _apply_build_mods(
         if socket is None:
             problems.append(f"{name}: couldn't locate its tuning socket")
             continue
-        index = socket[0]
-        current = sockets_data.get(instance_id, {}).get("sockets", [])
-        if index < len(current) and current[index].get("plugHash") == plug_hash:
-            continue  # already tuned this way — skip the slow write
-        plan.append((instance_id, index, plug_hash, label))
+        plan_insert(instance_id, socket[0], plug_hash, label)
 
     # 1c) Artifice — socket each artifice piece's chosen +3 Forged mod (also 0 energy).
     artifice_plugs = artifice_plug_hashes(manifest)
@@ -639,11 +732,7 @@ async def _apply_build_mods(
         if socket is None:
             problems.append(f"{name}: couldn't locate its artifice socket")
             continue
-        index = socket[0]
-        current = sockets_data.get(instance_id, {}).get("sockets", [])
-        if index < len(current) and current[index].get("plugHash") == plug_hash:
-            continue  # the right Forged mod is already in — skip the slow write
-        plan.append((instance_id, index, plug_hash, label))
+        plan_insert(instance_id, socket[0], plug_hash, label)
 
     # 2) Carry over functional mods (within leftover energy) + cosmetics, for swapped slots.
     for piece in build.pieces:
@@ -661,40 +750,44 @@ async def _apply_build_mods(
                 problems.append(f"{piece.name} ({name}): not enough energy — skipped")
                 continue
             used += cost
-            plan.append((piece.instance_id, index, plug_hash, f"{name} → {piece.name}"))
-        # For class items, also carry the set-specific ornament (the user wants their
-        # class-item look preserved), not just universal ornaments. For the exotic slot,
-        # carry the exotic's own ornament too — a swap there is always another copy of
-        # the same exotic (matched by item hash), so the ornament is guaranteed to fit.
+            plan_insert(piece.instance_id, index, plug_hash, f"{name} → {piece.name}")
+        # Carry set-specific ornaments (a piece's own set appearance) on EVERY slot,
+        # not just universal ornaments — when a slot swaps within the same armor set
+        # the appearance carries cleanly, and a cross-set attempt is rejected by
+        # Bungie harmlessly and reported with its reason. For the exotic slot, carry
+        # the exotic's own ornament too — a swap there is always another copy of the
+        # same exotic (matched by item hash), so the ornament is guaranteed to fit.
         cosmetics = cosmetics_in_sockets(
             old_sockets,
             manifest,
-            include_set_ornament=(piece.slot == "class"),
+            include_set_ornament=True,
             include_exotic_ornament=piece.is_exotic,
         )
-        new_sockets = sockets_data.get(piece.instance_id, {}).get("sockets", [])
         for index, plug_hash in cosmetics:
-            # Skip the write when the new piece already wears that exact plug (common
-            # when a bare piece's "Default Ornament" carries onto another bare piece) —
-            # socket inserts are slow and re-inserting the same plug errors stale (1679).
-            if index < len(new_sockets) and new_sockets[index].get("plugHash") == plug_hash:
-                continue
-            plan.append(
-                (piece.instance_id, index, plug_hash, f"{manifest.item_name(plug_hash)} → {piece.name}")
+            plan_insert(
+                piece.instance_id, index, plug_hash, f"{manifest.item_name(plug_hash)} → {piece.name}"
             )
 
     # 3) Fire the inserts sequentially (light retry, paced), then reconcile once.
-    for i, (instance_id, socket_index, plug_hash, _label) in enumerate(plan):
+    # Keep each insert's last Bungie error so a genuine failure can say WHY.
+    insert_errors: dict[str, str] = {}
+    for i, (instance_id, socket_index, plug_hash, label) in enumerate(plan):
         if i:
             await asyncio.sleep(_INSERT_PACE_SECONDS)
-        await _try_insert(ctx, instance_id, character_id, plug_hash, socket_index)
+        error = await _try_insert(ctx, instance_id, character_id, plug_hash, socket_index)
+        if error:
+            insert_errors[label] = error
 
     applied, failed = await _reconcile(ctx, plan)
-    return applied, problems + failed
+    failed = [
+        f"{label} ({insert_errors[label]})" if label in insert_errors else label
+        for label in failed
+    ]
+    return applied, already, problems + failed
 
 
 async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
-    """Pull one Postmaster item, honoring Bungie throttle requests with retry."""
+    """Pull one Postmaster item, retrying throttles and transient network errors."""
     for attempt in range(settings.transfer_max_retries + 1):
         try:
             await ctx.service.pull_from_postmaster(
@@ -706,7 +799,7 @@ async def _pull_one(ctx: SessionContext, item: PostmasterItem) -> None:
             )
             return
         except BungieAPIError as exc:
-            if exc.is_throttled and attempt < settings.transfer_max_retries:
+            if _retryable_write(exc) and attempt < settings.transfer_max_retries:
                 wait = max(exc.throttle_seconds, settings.transfer_delay_seconds) * (attempt + 1)
                 await asyncio.sleep(wait)
                 continue
@@ -2193,7 +2286,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     @tool
     async def optimize_stats(
-        targets: list[StatGoal], character_class: str = ""
+        targets: list[StatGoal],
+        character_class: str = "",
+        armor_sets: list[str] | None = None,
     ) -> str:
         """Re-optimize the STATS of the build the Guardian is CURRENTLY WEARING by
         searching all their armor, then EQUIP the best set on the guardian. It keeps the
@@ -2207,10 +2302,9 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         guardian (including a better-rolled copy of the SAME equipped exotic, if one is
         owned), equips them, sockets the stat mods, Tier-5 tuning mods, and artifice +3
         mods needed to hit the target, AND carries your old build's functional mods,
-        shaders, and ornaments
-        onto the swapped-in pieces — exotic ornament included — so the guardian ends up
-        build-ready and looking the same. (Socket writes are slow, so this can take a
-        moment.)
+        shaders, and ornaments onto the swapped-in pieces — exotic ornament included —
+        so the guardian ends up build-ready and looking the same. (Socket writes are
+        slow, so this can take a moment.)
 
         - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
           goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a
@@ -2220,6 +2314,14 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             "100 health and 100 grenade" -> [{stat:health,value:100}, {stat:grenade,value:100}]
             "max super"                  -> [{stat:super,value:200}]
         - `character_class`: titan/hunter/warlock; defaults to the current guardian.
+        - `armor_sets`: OPTIONAL armor set name(s) the user wants the build to wear, for
+          the set-bonus perks (e.g. "use the Techeun's Regalia set", "mix Last Discipline
+          and Techsec"). ONE set aims for up to 4 of its pieces (the 4-piece bonus); TWO
+          sets aim for 2 of each (both 2-piece bonuses) — always in the non-exotic slots,
+          ranked above the stat goals. Names are fuzzy-matched against the sets the user
+          owns; owning fewer pieces than the goal degrades gracefully. Max two sets. The
+          report lists each set's 2-piece/4-piece perks, what they do, and whether they
+          are active — explain the active bonuses to the user in plain language.
         """
         raw = await refresh_profile(ctx)
 
@@ -2250,6 +2352,28 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         if locked is None:
             return "I couldn't read your equipped exotic's stats — try again in a moment."
 
+        # Resolve requested armor-set names against the sets this class actually owns
+        # pieces of (fuzzy: exact → substring → closest match, like everywhere else).
+        requested_sets = [s for s in (armor_sets or []) if s and s.strip()]
+        if len(requested_sets) > 2:
+            return (
+                "I can aim for at most two armor sets at once — one set (up to 4 pieces "
+                "for its 4-piece bonus) or two sets (2 pieces each)."
+            )
+        set_hashes: tuple[int, ...] = ()
+        owned_sets: dict[str, int] = {}
+        if requested_sets:
+            for p in pieces:
+                if p.set_hash and not p.is_exotic:
+                    owned_sets.setdefault(ctx.manifest.set_name(p.set_hash), p.set_hash)
+            set_hashes, unmatched = _resolve_armor_sets(requested_sets, owned_sets)
+            if unmatched:
+                available = ", ".join(sorted(owned_sets)) or "none"
+                return (
+                    f"I couldn't match {', '.join(repr(u) for u in unmatched)} to an armor "
+                    f"set you own {class_name.title()} pieces of. Sets you have: {available}."
+                )
+
         # Reserve, per slot, the energy the old build's functional mods will need once
         # carried over, so the optimizer sizes each stat mod to actually fit alongside them.
         pieces = _reserve_carried_mod_energy(ctx, raw, char.character_id, pieces)
@@ -2260,6 +2384,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
                 locked_exotic_instance_id=locked.instance_id,
                 targets=_goal_pairs(targets),
                 max_results=3,
+                set_hashes=set_hashes,
             )
             results = optimize(request, pieces)
         except BuildEngineError as exc:
@@ -2286,9 +2411,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             await asyncio.sleep(_EQUIP_SETTLE_SECONDS)
         # Socket the stat mods and carry over the old build's mods + look, then reconcile
         # against a fresh read. (Slow writes, so this can take a moment.)
-        applied, mod_problems = await _apply_build_mods(ctx, raw, char.character_id, best)
+        applied, already, mod_problems = await _apply_build_mods(ctx, raw, char.character_id, best)
         return _format_equipped(
-            class_name, locked.name, best, equipped, problems, applied, mod_problems
+            class_name, locked.name, best, equipped, problems, applied, mod_problems,
+            already=already,
+            set_summary=_set_summary(
+                best,
+                {h: ctx.manifest.set_name(h) for h in set_hashes},
+                {h: ctx.manifest.set_perks(h) for h in set_hashes},
+            ),
         )
 
     return [

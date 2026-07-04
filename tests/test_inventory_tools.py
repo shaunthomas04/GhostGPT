@@ -55,12 +55,14 @@ class StubService:
         self,
         profile: dict[str, Any],
         throttle_first: bool = False,
+        network_error_first: bool = False,
         no_room: bool = False,
     ) -> None:
         self._profile = profile
         self.transfers: list[str] = []
         self.pulls: list[str] = []
         self._throttle_remaining = 1 if throttle_first else 0
+        self._network_errors_remaining = 1 if network_error_first else 0
         self._no_room = no_room
 
     async def get_profile(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -78,6 +80,10 @@ class StubService:
         if self._throttle_remaining > 0:
             self._throttle_remaining -= 1
             raise BungieAPIError(429, "throttled", throttle_seconds=0.01)
+        if self._network_errors_remaining > 0:
+            self._network_errors_remaining -= 1
+            # Status 0 = the service layer's marker for a transport error/timeout.
+            raise BungieAPIError(0, "Network error talking to Bungie (ReadTimeout).")
         if self._no_room:
             raise BungieAPIError(1642, "There are no spaces remaining in that inventory.")
         self.transfers.append(instance_id)
@@ -505,5 +511,19 @@ async def test_throttle_is_retried() -> None:
     )
 
     # The first transfer attempt throttles, then succeeds on retry.
+    assert service.transfers == ["fb_ep"]
+    assert "Moved 1" in result
+
+
+async def test_network_error_is_retried() -> None:
+    # A transient transport error (status 0) mid-write — the failure mode live
+    # optimizer runs hit — retries with backoff instead of failing the item.
+    service = StubService(_profile(), network_error_first=True)
+    tools = _tools(service)
+
+    result = await tools["remove_item"].ainvoke(
+        {"name": "Fatebringer", "perk": "explosive payload"}
+    )
+
     assert service.transfers == ["fb_ep"]
     assert "Moved 1" in result
