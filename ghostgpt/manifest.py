@@ -34,6 +34,15 @@ TIER_NAMES = {2: "Common", 3: "Rare", 4: "Legendary", 5: "Legendary", 6: "Exotic
 
 CLASS_TYPE_NAMES = {0: "titan", 1: "hunter", 2: "warlock", 3: "any"}
 
+# The three weapon equipment buckets. Real, equippable weapons live in these; the
+# manifest also carries dummy/display "weapons" (quest icons, holiday oven fuel, ...)
+# in other buckets, so filtering by bucket keeps them out of weapon-name lookups.
+WEAPON_BUCKETS: frozenset[int] = frozenset({
+    1498876634,  # Kinetic
+    2465295065,  # Energy
+    953998645,   # Power
+})
+
 
 @dataclass(slots=True)
 class ItemDef:
@@ -48,6 +57,10 @@ class ItemDef:
     # to its base and to fit new mods. Empty/0 for items without stat plugs.
     investment_stats: dict[int, int] = field(default_factory=dict)
     energy_cost: int = 0
+    # Row order in Bungie's definition table. New definitions are appended, so among
+    # same-named weapon reissues the highest index is the newest version (verified
+    # live 2026-07-04: Fatebringer old/new = 23463/33334).
+    index: int = 0
 
 
 class ManifestService:
@@ -67,6 +80,9 @@ class ManifestService:
         self._set_names: dict[int, str] = {}
         self._item_sets: dict[int, int] = {}
         self._set_perks: dict[int, tuple[tuple[int, str, str], ...]] = {}
+        # Weapon display name -> manifest hashes, built lazily from the item table
+        # (a name can span several hashes: reissues, seasonal reprints).
+        self._weapon_index: dict[str, tuple[int, ...]] = {}
 
     async def load(self) -> None:
         async with httpx.AsyncClient(
@@ -87,16 +103,18 @@ class ManifestService:
             )
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
-        # `items2-` cache carries armor-stat investment + energy cost (for the build
-        # engine); the old `items-` cache lacked them, so it's a distinct file/version.
-        cache_file = self._cache_dir / f"items2-{self._version}.json"
+        # `items3-` cache carries armor-stat investment + energy cost (for the build
+        # engine) and the definition-table row index (newest-reissue detection for
+        # god-roll links); older `items-`/`items2-` caches lacked fields, so each is
+        # a distinct file/version.
+        cache_file = self._cache_dir / f"items3-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
         else:
             print("Downloading Destiny item manifest (one-time per game update, ~150 MB)...")
             full = await self._get_json(client, CONTENT_URL + item_path)
             raw = _strip_items(full)
-            for old in (*self._cache_dir.glob("items-*.json"), *self._cache_dir.glob("items2-*.json")):
+            for old in self._cache_dir.glob("items*.json"):
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
             print(f"Manifest cached ({len(raw)} items).")
@@ -110,6 +128,7 @@ class ManifestService:
                 bucket_hash=f[5],
                 investment_stats={int(k): v for k, v in (f[6] if len(f) > 6 else {}).items()},
                 energy_cost=f[7] if len(f) > 7 else 0,
+                index=f[8] if len(f) > 8 else 0,
             )
             for h, f in raw.items()
         }
@@ -227,6 +246,22 @@ class ManifestService:
         """A set's bonus perks as (required piece count, perk name, description),
         e.g. ((2, "Terminal Velocity", "Final blows..."), (4, "Power Loader", ...))."""
         return self._set_perks.get(set_hash, ())
+
+    def weapon_index(self) -> dict[str, tuple[int, ...]]:
+        """Every real weapon's display name -> its manifest hashes (sorted). Covers
+        ALL weapons in the game, not just what the Guardian owns — used to resolve a
+        possibly-mistyped weapon name for god-roll lookups. Only items in the three
+        weapon equipment buckets count, which excludes the manifest's dummy/display
+        copies. Built once per session, lazily, from the loaded item table."""
+        if not self._weapon_index and self._items:
+            by_name: dict[str, list[int]] = {}
+            for item_hash, d in self._items.items():
+                if d.item_type == ITEM_TYPE_WEAPON and d.bucket_hash in WEAPON_BUCKETS:
+                    by_name.setdefault(d.name, []).append(item_hash)
+            self._weapon_index = {
+                name: tuple(sorted(hashes)) for name, hashes in by_name.items()
+            }
+        return self._weapon_index
 
     def activity_name(self, activity_hash: int) -> str:
         return self._activities.get(activity_hash, f"[{activity_hash}]")
@@ -377,5 +412,6 @@ def _strip_items(full: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
             inventory.get("bucketTypeHash", 0),
             investment,
             energy_cost,
+            d.get("index", 0),
         ]
     return out
