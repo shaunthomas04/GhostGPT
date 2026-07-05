@@ -23,7 +23,7 @@ Example interactions:
 |---|---|
 | God Roll Analysis (light.gg link lookup) | ✅ COMPLETE |
 | Stat Optimizer (`optimize_stats`) | ✅ COMPLETE |
-| Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — loadouts and full build generation still to come |
+| Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — full build generation still to come |
 | Activity Reports (player scouting) | 🚧 IN PROGRESS — GM tracking unverified; Iron Banner/per-playlist totals can diverge from third-party trackers |
 
 Keep this table and the README's "Feature Status" section in sync when a feature's
@@ -117,13 +117,11 @@ Use explicit, named graph nodes:
 |---|---|
 | `intent_analysis` | Parse and classify user intent |
 | `inventory_retrieval` | Fetch character + vault inventory |
-| `character_retrieval` | Fetch character stats and loadouts |
+| `character_retrieval` | Fetch character stats and equipment |
 | `build_request_generation` | Produce a typed `BuildRequest` from LLM reasoning |
 | `build_optimization` | Run deterministic engine over inventory |
 | `recommendation_generation` | LLM explains ranked results |
 | `equipment_transfer` | Execute Bungie API transfer calls |
-| `loadout_creation` | Assemble and persist loadout |
-| `loadout_equip` | Apply loadout via Bungie API |
 
 Graph state must be strongly typed using Pydantic models. Favor deterministic workflows over autonomous loops. Only introduce autonomous loops when the task genuinely requires iterative discovery.
 
@@ -139,23 +137,23 @@ Graph state must be strongly typed using Pydantic models. Favor deterministic wo
 - Armor (stats, energy, masterworks)
 - Stats and stat breakpoints
 - Perks and perk trees
-- Saved loadouts
 - Subclass configuration
 
 ### Write Operations Supported
 - Transfer items (character ↔ vault, character ↔ character)
 - Equip a set of items (Bungie `EquipItems` — equips a full set in one batched call)
-- Create loadout
-- Save loadout snapshot
-- Apply loadout (equips items only as a complete set)
+
+**Loadouts are intentionally OUT OF SCOPE (product decision, 2026-07-04).** GhostGPT
+must never create, save, snapshot, or apply Bungie loadouts. Do not add loadout
+features, tools, or docs — equipping happens only as the direct result of a
+build/stat optimization.
 
 ### Bungie API Constraints
 - **Cannot delete or dismantle items.** This is an intentional Bungie limitation.
-- **Equip as a SET, not piece by piece.** Revised (2026-06): the stat optimizer now
-  equips its result directly via Bungie's `EquipItems` (batched whole-set equip), after
-  transferring the pieces onto the guardian — see `optimize_stats` and
-  `BungieService.equip_items`. This supersedes the earlier "equipping only via loadout
-  apply" rule. The agent still must not equip a single arbitrary item on a user's whim;
+- **Equip as a SET, not piece by piece.** The stat optimizer equips its result via
+  Bungie's `EquipItems` (batched whole-set equip), after transferring the pieces onto
+  the guardian — see `optimize_stats` and `BungieService.equip_items`. The agent still
+  must not equip a single arbitrary item on a user's whim;
   equips happen as the deliberate result of a build/optimization. Socketing stat mods is
   NOT available via the API, so the optimizer equips the armor and tells the user which
   mods to socket manually.
@@ -167,7 +165,7 @@ Graph state must be strongly typed using Pydantic models. Favor deterministic wo
   components.
 - Transfers are reversible and low-risk, so no confirmation workflow is required.
 - **All write actions must be logged.** Maintain audit trails in PostgreSQL.
-- Surface planned actions to the user when the request involves multiple transfers or a full loadout swap.
+- Surface planned actions to the user when the request involves multiple transfers or a full equipment swap.
 
 ### API Isolation Rule
 All Bungie API interactions must go through a dedicated service layer (`bungie_service`). No route handler or agent node may call the Bungie API directly. This makes the entire API surface testable and swappable.
@@ -292,12 +290,7 @@ class BuildRequest(BaseModel):
 - Transfer items between characters and vault
 - Basic character management
 
-### Phase 3 — Loadout Management (not started)
-- Create and save loadouts
-- Equip saved loadouts
-- View current loadouts
-
-### Phase 4 — Build Generation (✅ stat optimization complete; full BuildRequest flow pending)
+### Phase 3 — Build Generation (✅ stat optimization complete; full BuildRequest flow pending)
 - Structured `BuildRequest` creation via LLM
 - Deterministic armor optimization (✅ `optimize_stats` — done)
 - Full equipment automation from a natural language prompt

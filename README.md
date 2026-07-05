@@ -70,7 +70,7 @@ balance updates.
 Working today: item search ("where is my Fatebringer?"), filtered character/vault/postmaster
 listings, transfers between characters and the vault (single item, by-perk narrowing, or bulk),
 and postmaster pulls — all typo-tolerant, all defaulting to the guardian you're playing.
-Still to come: loadout creation/equipping and full natural-language build generation.
+Still to come: full natural-language build generation.
 
 ##  Activity Reports (Player Scouting) — in progress
 
@@ -158,7 +158,6 @@ pytest          # fully offline — no LLM, no network, no API keys needed
 
 ## Roadmap
 
-- **Loadout management** — create, save, and equip loadouts by name
 - **Full build generation** — "build me a Grandmaster Arc Titan" from a single prompt
 - **Immersive web UI** — a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene:
   idle float, shell splaying open while thinking, chat/inventory/build panels composed into
