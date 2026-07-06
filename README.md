@@ -168,3 +168,10 @@ pytest          # fully offline — no LLM, no network, no API keys needed
   layer are already interface-driven so they can be swapped in)
 - Weapon roll scoring (grade *your* rolls against the god roll), vault cleanup
   recommendations, artifact perk recommendations, build sharing
+
+## Credits
+
+The web UI's 3D scene uses this Sketchfab model:
+
+- [Low Poly Ghost Shell](https://sketchfab.com/3d-models/low-poly-ghost-shell-51b68488b4f64a5c949579ff8762869c)
+  by [denimihailescu](https://sketchfab.com/denimihailescu2006) (CC-BY-NC-4.0) — the Ghost
