@@ -6,7 +6,7 @@ import GuardianHand from "./GuardianHand";
 
 /** The cinematic tableau: the Ghost floating above the Guardian's outstretched
  * hand against the procedural frozen-tundra backdrop (see Backdrop.tsx — sky,
- * Traveler, aurora, FBM terrain, ice shards, snow). This file only composes:
+ * aurora, FBM terrain, ice shards, snow). This file only composes:
  * lights, fog, camera parallax, and the hand + Ghost placement. */
 
 interface Props {

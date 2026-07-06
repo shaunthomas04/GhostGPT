@@ -7,7 +7,6 @@ import * as THREE from "three";
  *    scattering haze, and slow FBM cloud banks lit warm near the sun
  *  - FBM heightfield terrain: smooth snowfield in the foreground rising into a
  *    ridged mountain ring, vertex-colored by slope (snow → wind-scoured rock)
- *  - a Traveler-like orb hanging over the horizon (the Destiny silhouette)
  *  - a faint teal-violet aurora band high behind the mountains
  *  - angular ice shards mid-distance for depth, plus stars and drifting snow
  *
@@ -163,33 +162,6 @@ function SkyDome() {
   );
 }
 
-// ── Traveler ──────────────────────────────────────────────────────────────────
-
-/** Mottled pale surface for the orb — seeded blotches, no randomness. */
-function useTravelerTexture(): THREE.CanvasTexture {
-  return useMemo(() => {
-    const size = 256;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = size;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#e6ebf2";
-    ctx.fillRect(0, 0, size, size);
-    for (let i = 0; i < 90; i++) {
-      const x = hash2(i, 1) * size;
-      const y = hash2(i, 2) * size;
-      const r = 4 + hash2(i, 3) * 26;
-      const dark = hash2(i, 4);
-      ctx.fillStyle = dark > 0.5 ? "rgba(140,152,170,0.16)" : "rgba(255,255,255,0.22)";
-      ctx.beginPath();
-      ctx.ellipse(x, y, r, r * (0.5 + hash2(i, 5) * 0.5), hash2(i, 6) * Math.PI, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
-  }, []);
-}
-
 function useGlowTexture(inner: string, outer: string): THREE.CanvasTexture {
   return useMemo(() => {
     const size = 256;
@@ -206,35 +178,6 @@ function useGlowTexture(inner: string, outer: string): THREE.CanvasTexture {
     texture.colorSpace = THREE.SRGBColorSpace;
     return texture;
   }, [inner, outer]);
-}
-
-/** The Destiny silhouette: a vast pale sphere hanging over the horizon,
- * half-lost in the haze, with a soft halo. */
-function Traveler() {
-  const surface = useTravelerTexture();
-  const halo = useGlowTexture("rgba(214,228,246,0.5)", "rgba(150,175,210,0.18)");
-  return (
-    <group position={[-118, 40, -235]}>
-      <mesh>
-        <sphereGeometry args={[30, 48, 32]} />
-        <meshStandardMaterial
-          map={surface}
-          roughness={0.92}
-          metalness={0}
-          emissive="#3d4a5c"
-          emissiveIntensity={0.5}
-        />
-      </mesh>
-      <sprite scale={[110, 110, 1]}>
-        <spriteMaterial
-          map={halo}
-          transparent
-          depthWrite={false}
-          blending={THREE.AdditiveBlending}
-        />
-      </sprite>
-    </group>
-  );
 }
 
 // ── Aurora ────────────────────────────────────────────────────────────────────
@@ -381,7 +324,9 @@ function Snow({ count = 600 }: { count?: number }) {
 // ── Terrain ───────────────────────────────────────────────────────────────────
 
 const TERRAIN_SIZE = 620;
-const TERRAIN_SEGMENTS = 220;
+// ~1.4 units per quad — keeps the ridgelines crisp against the sky. The mesh is
+// built once and static, so the cost is a beat of startup noise math, not FPS.
+const TERRAIN_SEGMENTS = 440;
 
 /** FBM heightfield: a smooth wind-rippled snowfield in the foreground rising
  * into a ridged mountain ring, vertex-colored by slope and altitude. */
@@ -406,7 +351,7 @@ function useTerrainGeometry(): THREE.PlaneGeometry {
       const ripples = (fbm2(x * 0.13 + 2, z * 0.13 + 8, 3) - 0.5) * 0.55 * smoothstep(2, 9, r);
       // ridged mountain ring around the field
       const ringMask = smoothstep(85, 165, r) * (1 - smoothstep(250, 308, r));
-      const ridge = ridged(x * 0.011 + 5, z * 0.011 + 9, 4);
+      const ridge = ridged(x * 0.011 + 5, z * 0.011 + 9, 5);
       const mountains = ringMask * Math.pow(ridge, 1.7) * 66;
 
       positions.setY(i, rolling + ripples + mountains - 0.35);
@@ -477,7 +422,6 @@ export default function Backdrop() {
       <SkyDome />
       <Stars />
       <Aurora />
-      <Traveler />
       <Terrain />
       <IceShards />
       <Snow />
