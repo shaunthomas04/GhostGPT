@@ -68,8 +68,10 @@ balance updates.
 ## Inventory Management — in progress
 
 Working today: item search ("where is my Fatebringer?"), filtered character/vault/postmaster
-listings, transfers between characters and the vault (single item, by-perk narrowing, or bulk),
-and postmaster pulls — all typo-tolerant, all defaulting to the guardian you're playing.
+listings, transfers between characters and the vault (one item, several items in one prompt,
+every copy of an item, by-perk narrowing, or bulk armor/weapon clears on one or all
+characters), and postmaster pulls — all typo-tolerant, all defaulting to the guardian you're
+playing.
 Still to come: full natural-language build generation.
 
 ##  Activity Reports (Player Scouting) — in progress

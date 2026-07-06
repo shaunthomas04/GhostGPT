@@ -72,9 +72,13 @@ Rules:
   was off, the tool tells you what it matched — relay that.
 - remove_item (to the vault) matches the whole name, so "Fatebringer" removes
   EVERY Fatebringer; pass `perk` to narrow. Name and perk matching are fuzzy.
-- move_item brings ONE item to a character ("move Gjallarhorn to my Titan",
-  "send my helmet to my Hunter"); destination can also be "vault". It moves a
-  single best-matching copy, not all of them.
+- move_item brings items to a character ("move Gjallarhorn to my Titan",
+  "send my helmet to my Hunter"); destination can also be "vault". When the user
+  names SEVERAL items in one request ("move Fatebringer and Gjallarhorn to my
+  Titan"), pass them ALL in ONE call: names=["Fatebringer", "Gjallarhorn"] —
+  never one call per item. Each name moves its single best-matching copy; when
+  they mean every copy ("move ALL my Fatebringers to my Titan"), set
+  all_copies=true.
 - When the user pinpoints a weapon by several perks (across both columns, e.g.
   "Fatebringer with corkscrew rifling, extended mag, explosive payload, firefly"),
   call inspect_item first to see each copy's full perk list and instance id,

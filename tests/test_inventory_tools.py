@@ -335,7 +335,7 @@ async def test_move_item_vault_to_character() -> None:
     service = StubService(_profile())
     tools = _tools(service)
 
-    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "titan"})
+    result = await tools["move_item"].ainvoke({"names": ["Fatebringer"], "destination": "titan"})
 
     # Only the vaulted Fatebringer isn't already on the Titan (and isn't equipped).
     assert service.transfers == ["fb_vault"]
@@ -348,7 +348,7 @@ async def test_move_item_character_to_character_routes_via_vault() -> None:
     tools = _tools(service)
 
     result = await tools["move_item"].ainvoke(
-        {"name": "The Messenger", "destination": "warlock"}
+        {"names": ["The Messenger"], "destination": "warlock"}
     )
 
     # Hunter -> vault -> Warlock is two TransferItem calls for the same instance.
@@ -361,10 +361,54 @@ async def test_move_item_moves_only_one_of_many() -> None:
     tools = _tools(service)
 
     # Two unequipped Fatebringers sit on the Titan; moving to the vault takes one.
-    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "vault"})
+    result = await tools["move_item"].ainvoke({"names": ["Fatebringer"], "destination": "vault"})
 
     assert len(service.transfers) == 1
     assert "Moved Fatebringer" in result
+
+
+async def test_move_item_all_copies() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    # all_copies moves BOTH unequipped Fatebringers in one call; the equipped one
+    # is skipped and reported, and the vault copy is already at the destination.
+    result = await tools["move_item"].ainvoke(
+        {"names": ["Fatebringer"], "destination": "vault", "all_copies": True}
+    )
+
+    assert sorted(service.transfers) == ["fb_ep", "fb_outlaw"]
+    assert "Fatebringer ×2" in result
+    assert "Skipped 1 equipped" in result
+
+
+async def test_move_item_multiple_names_one_call() -> None:
+    service = StubService(_two_char_profile())
+    tools = _tools(service)
+
+    # Several items named in one prompt travel in ONE tool call (typos included);
+    # Hunter -> Warlock routes each through the vault (two transfers per item).
+    result = await tools["move_item"].ainvoke(
+        {"names": ["the mesenger", "cool helm"], "destination": "warlock"}
+    )
+
+    assert service.transfers == ["msg_hunter", "msg_hunter", "helm_h", "helm_h"]
+    assert "The Messenger" in result
+    assert "Cool Helm" in result
+
+
+async def test_move_item_unknown_name_among_multiple_is_not_fatal() -> None:
+    service = StubService(_profile())
+    tools = _tools(service)
+
+    result = await tools["move_item"].ainvoke(
+        {"names": ["Fatebringer", "Gjallarhorn"], "destination": "titan"}
+    )
+
+    # The known weapon still moves; the unknown one is reported alongside.
+    assert service.transfers == ["fb_vault"]
+    assert "Moved Fatebringer" in result
+    assert "Gjallarhorn" in result
 
 
 async def test_move_item_by_instance_id() -> None:
@@ -418,7 +462,7 @@ async def test_move_item_defaults_to_current_guardian() -> None:
     tools = _tools(service)
 
     # No destination given → goes to the current guardian (the Titan).
-    result = await tools["move_item"].ainvoke({"name": "Fatebringer"})
+    result = await tools["move_item"].ainvoke({"names": ["Fatebringer"]})
 
     assert service.transfers == ["fb_vault"]
     assert "Titan" in result
@@ -428,7 +472,7 @@ async def test_move_item_destination_me_alias() -> None:
     service = StubService(_profile())
     tools = _tools(service)
 
-    result = await tools["move_item"].ainvoke({"name": "Fatebringer", "destination": "me"})
+    result = await tools["move_item"].ainvoke({"names": ["Fatebringer"], "destination": "me"})
 
     assert service.transfers == ["fb_vault"]
     assert "Titan" in result

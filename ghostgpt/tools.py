@@ -1700,14 +1700,22 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     @tool
     async def move_item(
-        destination: str = "", name: str = "", perk: str = "", instance_id: str = ""
+        destination: str = "",
+        names: list[str] | None = None,
+        perk: str = "",
+        instance_id: str = "",
+        all_copies: bool = False,
     ) -> str:
-        """Move ONE item to a character or the vault — use this to bring a specific
-        weapon/armor piece to a Guardian. `destination` is "titan", "hunter",
-        "warlock" (fuzzy), "vault", or "me"/empty for the CURRENT guardian (the one
-        being played). To move a precisely identified roll, first call inspect_item
-        and pass its `instance_id`. Otherwise pass `name` (typo/voice tolerant) with
-        an optional `perk`, and the single best-matching copy is moved.
+        """Move items to a character or the vault — use this to bring weapons/armor
+        to a Guardian. `destination` is "titan", "hunter", "warlock" (fuzzy),
+        "vault", or "me"/empty for the CURRENT guardian (the one being played).
+        `names` are the item name(s) to move (typo/voice tolerant) — when the user
+        asks for several items in one request, pass them ALL in ONE call
+        (["Fatebringer", "Gjallarhorn"]). By default each name moves its single
+        best-matching copy; set `all_copies=True` to move EVERY copy of each named
+        item ("move all my Fatebringers to my Titan"). Add `perk` to narrow which
+        copies qualify. To move one precisely identified roll, first call
+        inspect_item and pass its `instance_id` instead of names.
         Character→character routes through the vault; equipped items can't be moved."""
         await refresh_profile(ctx)
 
@@ -1729,42 +1737,81 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             chosen = ctx.item_index.get(instance_id.strip())
             if chosen is None:
                 return f"No item with id:{instance_id}. Use inspect_item or search_item first."
-            guess = ""
-        else:
-            if not name.strip():
-                return "Tell me which item to move (a name, or an instance_id)."
+            if chosen.equipped:
+                return f"{chosen.name} is equipped — equip something else first to move it."
+            if chosen.location == dest_id:
+                return f"{chosen.name} is already on {dest_label}."
+            _moved, failed, full = await _move_many(ctx, [chosen], dest_id)
+            if full:
+                return f"{dest_label[0].upper() + dest_label[1:]} is full — free up space and try again."
+            if failed:
+                return "Failed: " + "; ".join(failed)
+            return f"Moved {chosen.name} to {dest_label}."
+
+        requested = [n for n in (names or []) if n.strip()]
+        if not requested:
+            return "Tell me which item(s) to move (names, or an instance_id)."
+
+        perk_term = perk.strip().casefold()
+        to_move: list[IndexedItem] = []
+        seen_ids: set[str] = set()
+        labels: dict[str, str] = {}  # resolved name -> display label (best-match note)
+        notes: list[str] = []
+        for name in requested:
             resolved = _resolve_item_name(ctx, name)
             if resolved is None:
-                return f"Couldn't find anything resembling '{name}' on your characters or in the vault."
+                notes.append(f"Couldn't find anything resembling '{name}'.")
+                continue
             guess = "" if resolved.casefold() == name.strip().casefold() else f" (best match for '{name}')"
-            perk_term = perk.strip().casefold()
+            labels.setdefault(resolved, f"{resolved}{guess}")
             candidates = [e for e in ctx.item_index.values() if e.name == resolved]
             if perk_term:
                 candidates = [e for e in candidates if _perk_matches(perk_term, e.perks)]
                 if not candidates:
-                    return f"Found {resolved}{guess}, but none with a perk matching '{perk}'."
+                    notes.append(f"Found {labels[resolved]}, but none with a perk matching '{perk}'.")
+                    continue
             movable = [e for e in candidates if not e.equipped and e.location != dest_id]
             if not movable:
                 if any(e.location == dest_id for e in candidates):
-                    return f"{resolved}{guess} is already on {dest_label}."
-                if all(e.equipped for e in candidates):
-                    return f"The only {resolved}{guess} is equipped — equip something else first."
-                return f"No movable {resolved}{guess} found."
-            # Prefer a vault copy (fewer hops); deterministic by instance id.
+                    notes.append(f"{labels[resolved]} is already on {dest_label}.")
+                elif all(e.equipped for e in candidates):
+                    notes.append(f"The only {labels[resolved]} is equipped — equip something else first.")
+                else:
+                    notes.append(f"No movable {labels[resolved]} found.")
+                continue
+            # Prefer vault copies (fewer hops); deterministic by instance id.
             movable.sort(key=lambda e: (e.location != VAULT, e.instance_id))
-            chosen = movable[0]
+            for entry in movable if all_copies else movable[:1]:
+                if entry.instance_id not in seen_ids:
+                    seen_ids.add(entry.instance_id)
+                    to_move.append(entry)
+            if all_copies:
+                equipped_count = sum(1 for e in candidates if e.equipped)
+                if equipped_count:
+                    notes.append(
+                        f"Skipped {equipped_count} equipped {resolved} (equip something else "
+                        f"first to move {'them' if equipped_count > 1 else 'it'})."
+                    )
 
-        if chosen.equipped:
-            return f"{chosen.name} is equipped — equip something else first to move it."
-        if chosen.location == dest_id:
-            return f"{chosen.name} is already on {dest_label}."
+        if not to_move:
+            return " ".join(notes) or "Nothing to move."
 
-        _moved, failed, full = await _move_many(ctx, [chosen], dest_id)
-        if full:
-            return f"{dest_label[0].upper() + dest_label[1:]} is full — free up space and try again."
+        moved, failed, full = await _move_many(ctx, to_move, dest_id)
+        parts: list[str] = []
+        if moved:
+            counts: dict[str, int] = {}
+            for moved_name in moved:
+                counts[moved_name] = counts.get(moved_name, 0) + 1
+            summary = ", ".join(
+                labels.get(n, n) + (f" ×{c}" if c > 1 else "") for n, c in counts.items()
+            )
+            parts.append(f"Moved {summary} to {dest_label}.")
         if failed:
-            return "Failed: " + "; ".join(failed)
-        return f"Moved {chosen.name}{guess} to {dest_label}."
+            parts.append("Failed: " + "; ".join(failed))
+        if full:
+            parts.append(f"{dest_label[0].upper() + dest_label[1:]} is full — free up space and try again.")
+        parts.extend(notes)
+        return " ".join(parts)
 
     @tool
     async def list_postmaster(character_class: str = "") -> str:

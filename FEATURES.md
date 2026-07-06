@@ -34,10 +34,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 
 ## Phase 2 — Inventory Actions (write)
 - [x] Transfer items (character ↔ vault, character ↔ character) — `remove_item`
-      (all copies → vault), `move_item` (one copy → character/vault),
-      `remove_all_items` (bulk), `inspect_item` (full per-roll perks + ids for
-      precise targeting by instance_id); fuzzy name/perk/class matching;
-      vault-/character-full handled
+      (all copies → vault), `move_item` (→ character/vault: takes a LIST of names
+      so several items move in one call, and `all_copies=True` moves every copy
+      of each name), `remove_all_items` (bulk), `inspect_item` (full per-roll
+      perks + ids for precise targeting by instance_id); fuzzy name/perk/class
+      matching; vault-/character-full handled
 - [x] Equip a SET (`BungieService.equip_items` → Bungie `EquipItems`, batched,
       throttle-aware, audit-logged) — used by the stat optimizer to equip its result
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
