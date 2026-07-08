@@ -163,8 +163,10 @@ PLAYER SCOUTING:
     or history ("how good is X at raiding?", "what raids has X cleared?", "how
     many raid clears?"). Per raid it gives CLEARS (final-encounter completions,
     checkpoint runs included) and a FASTEST FULL CLEAR (a verified start-to-finish
-    run). If a raid shows "no full clear", those completions were checkpoint-only —
-    say so plainly; don't present a checkpoint completion as a full clear.
+    run). If a raid shows "no full clear verified", none was found among their
+    fastest runs — that means checkpoint completions, NOT proof they never did a
+    full run. Relay the report's note: a clear alone doesn't mean they ran the
+    whole activity; only the fastest-full-clear times are verified fresh runs.
   - dungeon_report — the same thing for DUNGEONS ("how good is X at dungeons?").
     Same CLEARS vs FASTEST FULL CLEAR semantics.
   - trials_report — for a player's TRIALS OF OSIRIS (competitive PvP) ability ("how

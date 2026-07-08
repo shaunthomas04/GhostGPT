@@ -846,6 +846,12 @@ async def _pull_many(
 # ── Player Scouting helpers ──────────────────────────────────────────────────
 
 
+def _normalize_handle(name: str) -> str:
+    """Casefold a Bungie handle and collapse separator runs (spaces, underscores,
+    hyphens) to single spaces, so "big ragga" matches "big_ragga_the_opp_stoppa"."""
+    return re.sub(r"[\s_\-]+", " ", name.casefold()).strip()
+
+
 def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | None:
     """Pick a participant from a cached roster by Bungie name, by position
     ("second", "3"), or "last" — so follow-ups like "analyze the second player"
@@ -864,13 +870,21 @@ def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | N
         index = int(q) - 1
         if 0 <= index < len(parts):
             return parts[index]
-    # Fuzzy by full Bungie name, then by the name part before the "#1234" tag.
+    # Fuzzy by full Bungie name, then by the name part before the "#1234" tag
+    # (separator-normalized: exact, then substring, then edit distance).
     full_names = [p.bungie_name for p in parts]
     resolved = _fuzzy_resolve(query, full_names)
     if resolved is not None:
         return next(p for p in parts if p.bungie_name == resolved)
-    by_handle = {p.bungie_name.split("#")[0].casefold(): p for p in parts}
-    best = difflib.get_close_matches(q, list(by_handle), n=1, cutoff=_FUZZY_CUTOFF)
+    by_handle = {_normalize_handle(p.bungie_name.split("#")[0]): p for p in parts}
+    q_handle = _normalize_handle(q)
+    if q_handle in by_handle:
+        return by_handle[q_handle]
+    if len(q_handle) >= 3:  # substring tier; too-short queries would match anyone
+        for handle, participant in by_handle.items():
+            if q_handle in handle:
+                return participant
+    best = difflib.get_close_matches(q_handle, list(by_handle), n=1, cutoff=_FUZZY_CUTOFF)
     return by_handle[best[0]] if best else None
 
 
@@ -1152,6 +1166,16 @@ _CLEAR_KINDS: dict[str, tuple[int, str]] = {
 }
 _MAX_HISTORY_PAGES = 3        # 250 activities/page — covers all but the most prolific
 _MAX_PGCR_CHECKS = 25         # scan shortest-first; the fastest full clear is early
+
+# Standing caveat on every clear report: Bungie's completion counter can't tell a
+# start-to-finish run from a final-encounter checkpoint join, so the count alone
+# never proves someone ran the whole activity. Only the "fastest full clear" times
+# are PGCR-verified fresh runs.
+_CLEARS_NOTE = (
+    "  Note: a clear counts being there when the FINAL encounter was completed — it "
+    "doesn't mean the player ran the whole activity from the start. Only the fastest "
+    "full clear times are verified start-to-finish runs."
+)
 _MAX_TRIALS_PAGES = 10        # ~2500 Trials matches/character — plenty for K/D + win rate
 _MAX_IRON_BANNER_PAGES = 10   # history fallback when Bungie's IB aggregate bucket is empty
 
@@ -1445,10 +1469,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             if e.fastest_seconds:
                 detail = f" — fastest full clear {_fmt_duration(e.fastest_seconds)}"
             elif e.full_clears_checked:
-                detail = " — no full clear (checkpoint completions only)"
+                detail = " — no full clear verified (their fastest completions were checkpoint runs)"
             else:
                 detail = ""
             lines.append(f"  - {e.name}: {e.clears} clears{detail}")
+        lines.append(_CLEARS_NOTE)
         return ClearReportResponse(
             kind="raid_report" if kind == "raid" else "dungeon_report",
             activity_kind="raid" if kind == "raid" else "dungeon",
@@ -2396,7 +2421,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         if entry.fastest_seconds:
             lines.append(f"  Fastest full clear: {_fmt_duration(entry.fastest_seconds)}")
         else:
-            lines.append("  Fastest full clear: none — completions were checkpoint-only")
+            lines.append(
+                "  Fastest full clear: none verified — their fastest completions "
+                "were checkpoint runs"
+            )
+        lines.append(_CLEARS_NOTE)
         return ActivityResponse(
             bungie_name=p.bungie_name,
             activity=family,
