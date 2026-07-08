@@ -20,18 +20,25 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Bungie OAuth 2.0 login flow
 - [x] `BungieService` layer (all API calls isolated, mockable, DI-friendly)
 - [~] Manifest fetch + cache (item names/types cached; stats/perk tables not yet)
-- [x] Character retrieval (class, power, id) — stats/subclass/loadouts later
+- [x] Character retrieval (class, power, id) — stats/subclass later
 - [x] Inventory + vault retrieval (equipped + unequipped)
 - [x] Item search — "Where is my Fatebringer?"
 - [~] Filtered queries (name/type filters done; "duplicates"/element later)
 - [x] LLM agent skeleton (assistant ⇄ tools loop)
+- [x] God-roll lookup — `god_roll` tool: typo-tolerant fuzzy match against EVERY
+      weapon in the game (manifest `weapon_index()`, weapon buckets only) → the
+      weapon's light.gg page (community god rolls). Links the LATEST version when
+      a weapon has reissues (manifest row `index`; hashes are random) plus any
+      Adept/Timelost/Harrowed variants. Misspellings resolve silently — no
+      "closest match" call-out. The agent never recites rolls from memory.
 
 ## Phase 2 — Inventory Actions (write)
 - [x] Transfer items (character ↔ vault, character ↔ character) — `remove_item`
-      (all copies → vault), `move_item` (one copy → character/vault),
-      `remove_all_items` (bulk), `inspect_item` (full per-roll perks + ids for
-      precise targeting by instance_id); fuzzy name/perk/class matching;
-      vault-/character-full handled
+      (all copies → vault), `move_item` (→ character/vault: takes a LIST of names
+      so several items move in one call, and `all_copies=True` moves every copy
+      of each name), `remove_all_items` (bulk), `inspect_item` (full per-roll
+      perks + ids for precise targeting by instance_id); fuzzy name/perk/class
+      matching; vault-/character-full handled
 - [x] Equip a SET (`BungieService.equip_items` → Bungie `EquipItems`, batched,
       throttle-aware, audit-logged) — used by the stat optimizer to equip its result
 - [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
@@ -44,13 +51,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       instanced + stackable items), current-guardian default
 - [ ] Basic character management
 
-## Phase 3 — Loadout Management
-- [ ] Create and save loadouts
-- [ ] View current loadouts
-- [ ] Equip / apply a saved loadout
-- [ ] Loadout snapshot persistence
+> **Loadouts are OUT OF SCOPE** (product decision, 2026-07-04): GhostGPT must never
+> create, save, or apply Bungie loadouts. Equipping happens only as the direct
+> result of a build/stat optimization.
 
-## Phase 4 — Build Generation
+## Phase 3 — Build Generation
 - [~] Deterministic build engine (no LLM dependency) — **re-stat slice done**: keep a
       build's exotic/subclass/mods, search all owned armor for the best stat
       distribution (DIM-style). Pure, REPL-/test-able (`tests/test_build_engine.py`):
@@ -173,11 +178,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 ## Orchestration (cross-cutting, per CLAUDE.md)
 - [ ] LangGraph graph with named nodes (intent_analysis, inventory_retrieval,
       character_retrieval, build_request_generation, build_optimization,
-      recommendation_generation, equipment_transfer, loadout_creation, loadout_equip)
+      recommendation_generation, equipment_transfer)
 - [ ] Strongly-typed Pydantic graph state
 
 ## Infrastructure
-- [ ] PostgreSQL (audit trail, persisted loadouts)
+- [ ] PostgreSQL (audit trail)
 - [ ] Redis (session / cache)
 - [ ] FastAPI backend
 - [ ] React + TypeScript frontend
@@ -191,7 +196,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] Raid / dungeon-specific build presets
 - [ ] PvP builds with map/mode awareness
 - [ ] Usage analytics (most-used weapons, build performance)
-- [ ] Weapon roll / god-roll scoring
+- [ ] Weapon roll scoring — grade the rolls the user OWNS against the god roll
+      (the god-roll light.gg link lookup itself shipped 2026-07-04)
 - [ ] Vault cleanup recommendations (duplicates, low-roll flagging)
 - [ ] Build sharing (shareable URLs, community templates)
 - [ ] Team composition recommendations
