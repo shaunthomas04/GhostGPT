@@ -13,6 +13,7 @@ from ghostgpt.inventory import CharacterInfo, SessionContext
 from ghostgpt.manifest import (
     _clean_activity_family_name,
     _clean_gm_name,
+    _group_activities,
     _is_grandmaster_nightfall,
 )
 from ghostgpt.scouting import (
@@ -86,6 +87,9 @@ class StubScoutManifest:
 
     def grandmaster_groups(self) -> dict[str, set[int]]:
         return {"The Corrupted": {5001}, "Defiant EDZ": {5002}}
+
+    def gm_conquest_hashes(self) -> set[int]:
+        return {5002}  # Defiant EDZ is the current-era (Conquest) hash
 
 
 def _leaf(value: Any) -> dict[str, Any]:
@@ -489,10 +493,13 @@ def test_build_nightfall_report_combines_clears_and_scores() -> None:
     ]}]
     gm_groups = {"The Corrupted": {5001}, "Defiant EDZ": {5002}}
     profile = _nf_metrics(**{"2920064672": 340000})
-    report = build_nightfall_report(aggregates, gm_groups, profile, "X#0001")
+    report = build_nightfall_report(aggregates, gm_groups, {5002}, profile, "X#0001")
 
     assert report.gm_clears == 9  # 6 legacy GM Nightfall + 3 GM Conquest, combined
+    assert report.conquest_clears == 3  # so legacy = 9 - 3 = 6
     assert report.gm_entries[0].name == "The Corrupted" and report.gm_entries[0].clears == 6
+    assert report.gm_entries[0].conquest_clears == 0  # legacy-only family
+    assert report.gm_entries[1].conquest_clears == 3  # conquest-only family
     assert report.best_scores == [("The Corrupted", 340000)]
 
 
@@ -575,22 +582,68 @@ def test_clean_activity_family_name_strips_difficulty_labels() -> None:
     assert _clean_activity_family_name("Leviathan, Eater of Worlds") == "Leviathan, Eater of Worlds"
 
 
-def test_grandmaster_detection_spans_both_eras() -> None:
-    # Legacy GM Nightfalls and the current GM Conquests both count; unrelated GMs don't.
+def test_grandmaster_detection_spans_all_eras() -> None:
+    # The Ordeal GMs, named GM Nightfalls, and the current GM Conquests all count;
+    # unrelated GM activities don't. (Names verified against the live manifest.)
+    assert _is_grandmaster_nightfall("The Ordeal: Grandmaster: Broodhold")
+    assert _is_grandmaster_nightfall("Nightfall: The Ordeal: Grandmaster")
     assert _is_grandmaster_nightfall("Nightfall Grandmaster: The Devils' Lair")
     assert _is_grandmaster_nightfall("Grandmaster Conquest: Defiant EDZ: Customize")
     assert _is_grandmaster_nightfall("Nightfall: Grandmaster")
+    # Ultimate Conquests (the Portal tier above GM) fold into the GM record.
+    assert _is_grandmaster_nightfall("Ultimate Conquest: Lightblade: Customize")
     assert not _is_grandmaster_nightfall("Excision: Grandmaster")  # not a strike/conquest
+    assert not _is_grandmaster_nightfall("Expert Conquest: Moon: Customize")  # below GM
+    assert not _is_grandmaster_nightfall("Master Conquest: Derealize: Customize")  # below GM
     assert not _is_grandmaster_nightfall("Vanguard Ops")
 
 
 def test_clean_gm_name_groups_same_strike_across_eras() -> None:
-    # Same strike in either era collapses to one family name.
+    # Same strike in any era collapses to one family name (live manifest names).
+    assert _clean_gm_name("The Ordeal: Grandmaster: Broodhold") == "Broodhold"
+    assert _clean_gm_name("Nightfall Grandmaster: Broodhold") == "Broodhold"
     assert _clean_gm_name("Nightfall Grandmaster: The Corrupted") == "The Corrupted"
-    assert _clean_gm_name("Grandmaster Conquest: The Corrupted: Customize") == "The Corrupted"
     assert _clean_gm_name("Grandmaster Conquest: Defiant EDZ: Customize") == "Defiant EDZ"
-    # The bare rotating legacy GM gets a readable label.
+    assert _clean_gm_name("Ultimate Conquest: Lightblade: Customize") == "Lightblade"
+    # An activity whose own name contains a colon survives prefix stripping.
+    assert (
+        _clean_gm_name("Ultimate Conquest: Operation: Seraph's Shield: Customize")
+        == "Operation: Seraph's Shield"
+    )
+    # A strike whose own name contains a colon keeps it.
+    assert _clean_gm_name("Nightfall Grandmaster: Battleground: Behemoth") == "Battleground: Behemoth"
+    # Rotating GMs with no strike in the name pool into one readable family.
     assert _clean_gm_name("Nightfall: Grandmaster") == "Grandmaster Nightfall"
+    assert _clean_gm_name("Nightfall: The Ordeal: Grandmaster") == "Grandmaster Nightfall"
+    assert _clean_gm_name("Nightfall Grandmaster") == "Grandmaster Nightfall"
+
+
+def test_group_activities_merges_gm_renames_across_eras() -> None:
+    # GM Conquests shorten strike names two ways — dropping a leading "The " ("Arms
+    # Dealer" vs "The Arms Dealer") and a "Battleground" infix ("Heist Mars" vs
+    # "Heist Battleground: Mars") — grouping must merge each pair under the legacy
+    # name. Unrenamed strikes stay as-is.
+    raw = {
+        "1": ["Nightfall Grandmaster: The Arms Dealer", 0, 0],
+        "2": ["Grandmaster Conquest: Arms Dealer: Customize", 0, 0],
+        "3": ["Grandmaster Conquest: Heliostat: Customize", 0, 0],
+        "4": ["Nightfall Grandmaster: Heist Battleground: Mars", 0, 0],
+        "5": ["Grandmaster Conquest: Heist Mars: Customize", 0, 0],
+        "6": ["Nightfall Grandmaster: Heist Battleground: Europa", 0, 0],
+        # Ultimate Conquests fold into the GM record and merge with the legacy
+        # "The X" family like any other conquest rename.
+        "7": ["Ultimate Conquest: Lightblade: Customize", 0, 0],
+        "8": ["Nightfall Grandmaster: The Lightblade", 0, 0],
+    }
+    _names, _raids, _dungeons, gms = _group_activities(raw)
+
+    assert gms == {
+        "The Arms Dealer": {1, 2},
+        "Heliostat": {3},
+        "Heist Battleground: Mars": {4, 5},
+        "Heist Battleground: Europa": {6},
+        "The Lightblade": {7, 8},
+    }
 
 
 def test_collect_cleared_instances_keeps_completed_only() -> None:
@@ -1095,8 +1148,13 @@ async def test_nightfall_report_tool_combines_gm_clears_and_scores() -> None:
     result = await tools["nightfall_report"].ainvoke({"player": "Slizzy#1876"})
 
     assert "Grandmaster Nightfalls & Conquests (lifetime)" in result
-    assert "Grandmaster clears: 9" in result  # 6 legacy + 3 Conquest, combined
-    assert "The Corrupted (6)" in result and "Defiant EDZ (3)" in result
+    # Combined total, with the legacy/current-era split spelled out.
+    assert "Grandmaster clears: 9" in result
+    assert "6 legacy" in result and "3 current era" in result
+    # The summary lists EVERY per-strike entry (not a truncated "top" line), and
+    # current-era-only entries are tagged.
+    assert "The Corrupted: 6 clears" in result
+    assert "Defiant EDZ: 3 clears (current era)" in result
     assert "Best Nightfall scores (legacy" in result
     assert "The Corrupted 340,000" in result
 
@@ -1476,7 +1534,13 @@ async def test_nightfall_report_structured_fields() -> None:
 
     assert data["kind"] == "nightfall_report"
     assert data["gm_clears"] == 9
+    assert data["legacy_clears"] == 6 and data["conquest_clears"] == 3
     assert data["top_entries"][0]["name"] == "The Corrupted"
+    assert data["top_entries"][0]["conquest_clears"] == 0
+    assert data["top_entries"][1] == {
+        "name": "Defiant EDZ", "clears": 3, "conquest_clears": 3,
+        "fastest_seconds": None, "fastest_display": None, "full_clear": "unchecked",
+    }
     assert data["best_scores"][0] == {"strike": "The Corrupted", "score": 340000}
 
 

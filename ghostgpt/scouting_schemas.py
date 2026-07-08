@@ -100,13 +100,16 @@ FullClearStatus = Literal["verified", "checkpoint_only", "unchecked"]
 
 
 class ClearEntry(BaseModel):
-    """One activity family's clear record in a raid/dungeon report."""
+    """One activity family's clear record in a raid/dungeon/nightfall report.
+    `conquest_clears` is the current-era (GM/Ultimate Conquest) portion of `clears`
+    — populated for nightfall entries only, 0 elsewhere."""
 
     name: str
     clears: int
     fastest_seconds: int | None = None
     fastest_display: str | None = None  # "h:mm:ss" / "m:ss", when verified
     full_clear: FullClearStatus = "unchecked"
+    conquest_clears: int = 0
 
 
 class RankingEntry(BaseModel):
@@ -251,12 +254,16 @@ class GambitResponse(LookupResponse):
 
 
 class NightfallResponse(LookupResponse):
-    """nightfall_report — Grandmaster endgame record: combined-era GM clears, the
-    top GM activities, and best legacy per-strike Nightfall scores."""
+    """nightfall_report — Grandmaster endgame record: GM-and-above clears combined
+    across every era (GM Nightfalls, GM Conquests, Ultimate Conquests), split into
+    ``legacy_clears`` (pre–Edge of Fate Nightfalls) + ``conquest_clears`` (current
+    Portal era), the per-activity breakdown, and best legacy per-strike scores."""
 
     kind: Literal["nightfall_report"] = "nightfall_report"
     bungie_name: str
     gm_clears: int
+    legacy_clears: int = 0    # pre–Edge of Fate GM Nightfall portion
+    conquest_clears: int = 0  # current-era GM & Ultimate Conquest portion
     top_entries: list[ClearEntry] = Field(default_factory=list)
     best_scores: list[NightfallScore] = Field(default_factory=list)
 
