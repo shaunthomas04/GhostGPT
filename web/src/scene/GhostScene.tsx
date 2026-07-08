@@ -2,12 +2,11 @@ import { Suspense } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import Backdrop, { REDUCED_MOTION, SUN_DIRECTION } from "./Backdrop";
 import GhostDrone, { type GhostMode } from "./GhostDrone";
-import GuardianHand from "./GuardianHand";
 
-/** The cinematic tableau: the Ghost floating above the Guardian's outstretched
- * hand against the procedural frozen-tundra backdrop (see Backdrop.tsx — sky,
- * aurora, FBM terrain, ice shards, snow). This file only composes:
- * lights, fog, camera parallax, and the hand + Ghost placement. */
+/** The cinematic tableau: the Ghost floating against the procedural
+ * frozen-tundra backdrop (see Backdrop.tsx — sky, aurora, FBM terrain, ice
+ * shards, snow). This file only composes: lights, fog, camera parallax, and
+ * the Ghost placement. */
 
 interface Props {
   mode: GhostMode;
@@ -56,13 +55,12 @@ export default function GhostScene({ mode, centered = false }: Props) {
 
         <Backdrop />
 
-        <GuardianHand position={[anchorX + 0.05, 0.55, 2.7]} scale={1.25} />
         {/* the GLB loads async — the rest of the scene paints immediately */}
         <Suspense fallback={null}>
           {/* gate: higher and a touch smaller so the tableau clears the title copy */}
           <GhostDrone
             position={[anchorX, centered ? 1.52 : 1.38, 2.45]}
-            scale={centered ? 1.12 : 1.32}
+            scale={centered ? 1.25 : 1.45}
             mode={mode}
           />
         </Suspense>
