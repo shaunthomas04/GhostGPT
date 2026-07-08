@@ -75,6 +75,7 @@ class ManifestService:
         self._dungeons: dict[str, set[int]] = {}    # dungeon name -> its activity hashes
         self._grandmasters: dict[str, set[int]] = {}  # GM strike/conquest name -> hashes
         self._gm_conquests: set[int] = set()  # current-era (Conquest) subset of GM hashes
+        self._modifiers: dict[int, tuple[str, str]] = {}  # modifier hash -> (name, desc)
         # Armor sets (Edge of Fate set-bonus system): set hash -> display name, the
         # inverted item hash -> set hash membership index, and each set's bonus perks
         # as (required piece count, perk name, perk description).
@@ -98,6 +99,9 @@ class ManifestService:
                 self._activities, self._raids, self._dungeons, self._grandmasters,
                 self._gm_conquests,
             ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
+            self._modifiers = await self._load_modifier_defs(
+                client, paths.get("DestinyActivityModifierDefinition")
+            )
             self._set_names, self._item_sets, self._set_perks = await self._load_item_sets(
                 client,
                 paths.get("DestinyEquipableItemSetDefinition"),
@@ -173,6 +177,32 @@ class ManifestService:
             cache_file.write_text(json.dumps(raw))
 
         return (*_group_activities(raw), _gm_conquest_hashes(raw))
+
+    async def _load_modifier_defs(
+        self, client: httpx.AsyncClient, path: str | None
+    ) -> dict[int, tuple[str, str]]:
+        """Load DestinyActivityModifierDefinition down to hash -> (name, description),
+        cached on disk — how the weekly report names an activity's live modifiers
+        (Surges, Threats, Overcharged weapons, Champions, Banes). Unnamed modifiers
+        (internal plumbing) are dropped at cache-build time."""
+        if not path:
+            return {}
+        cache_file = self._cache_dir / f"modifierdefs-{self._version}.json"
+        if cache_file.exists():
+            raw: dict[str, list[str]] = json.loads(cache_file.read_text())
+        else:
+            full = await self._get_json(client, CONTENT_URL + path)
+            raw = {}
+            for h, d in full.items():
+                dp = d.get("displayProperties", {})
+                name = dp.get("name", "")
+                if not name:
+                    continue
+                raw[h] = [name, dp.get("description", "")]
+            for old in self._cache_dir.glob("modifierdefs-*.json"):
+                old.unlink()
+            cache_file.write_text(json.dumps(raw))
+        return {int(h): (entry[0], entry[1]) for h, entry in raw.items()}
 
     async def _load_item_sets(
         self, client: httpx.AsyncClient, path: str | None, perks_path: str | None
@@ -297,6 +327,10 @@ class ManifestService:
         the GM record), so a player's GM clears total across every era and tier."""
         return self._grandmasters
 
+    def modifier_display(self, modifier_hash: int) -> tuple[str, str]:
+        """A modifier's (name, description); ("", "") when unnamed/unknown."""
+        return self._modifiers.get(modifier_hash, ("", ""))
+
     def gm_conquest_hashes(self) -> set[int]:
         """The current-era subset of the GM hashes: GM & Ultimate Conquests (the
         Portal system). Any GM hash not in here is legacy (pre–Edge of Fate), which
@@ -370,11 +404,16 @@ def _clean_gm_name(name: str) -> str:
     return strike or name.strip()
 
 
-# Bungie's manifest doesn't set the dungeon mode on some newer dungeons (Vesper's
-# Host, Sundered Doctrine, ...), so mode detection alone misses them entirely — unlike
-# Crota's End, none of their versions carry any raid/dungeon tag. This curated set of
-# dungeon family names is a reliable supplement: a family named here is treated as a
-# dungeon even when its activityModeTypes omit it. Add new dungeons as they ship.
+# Bungie's manifest doesn't set the raid/dungeon mode on some newer content (Vesper's
+# Host, Sundered Doctrine, The Desert Perpetual, ...), so mode detection alone misses
+# them entirely — unlike Crota's End, none of their versions carry any raid/dungeon
+# tag. These curated family-name sets are a reliable supplement: a family named here
+# is treated as that kind even when its activityModeTypes omit it. Add new raids and
+# dungeons as they ship.
+_KNOWN_RAIDS: frozenset[str] = frozenset({
+    "The Desert Perpetual",  # Edge of Fate raid — no mode tag (verified 2026-07-07)
+})
+
 _KNOWN_DUNGEONS: frozenset[str] = frozenset({
     "The Shattered Throne",
     "Pit of Heresy",
@@ -415,12 +454,13 @@ def _group_activities(
         if _is_grandmaster_nightfall(name):
             grandmasters.setdefault(_clean_gm_name(name), set()).add(activity_hash)
         family = _clean_activity_family_name(name)
+        known_raid = family in _KNOWN_RAIDS
         known_dungeon = family in _KNOWN_DUNGEONS
-        if not (is_raid or is_dungeon or known_dungeon):
+        if not (is_raid or is_dungeon or known_raid or known_dungeon):
             continue
         fam = families.setdefault(family, {"hashes": set(), "raid": False, "dungeon": False})
         fam["hashes"].add(activity_hash)
-        if is_raid:
+        if is_raid or known_raid:
             fam["raid"] = True
         if is_dungeon or known_dungeon:
             fam["dungeon"] = True
