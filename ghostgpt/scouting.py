@@ -86,14 +86,17 @@ class ScoutedActivity:
 @dataclass(slots=True)
 class ClearStat:
     """One activity family's lifetime record for a player (raid.report semantics).
-    Used for both raids and dungeons. `clears` is final-encounter completions
+    Used for raids, dungeons, and GM entries. `clears` is final-encounter completions
     (checkpoint runs included); `fastest_seconds` is a verified start-to-finish full
-    clear — only set once the instances have been checked against their PGCRs."""
+    clear — only set once the instances have been checked against their PGCRs.
+    `conquest_clears` is the current-era (GM/Ultimate Conquest) portion of `clears` —
+    only meaningful for Nightfall/GM entries, 0 elsewhere."""
 
     name: str
     clears: int
     fastest_seconds: int | None = None  # fastest verified full clear
     full_clears_checked: bool = False   # were the instances PGCR-verified?
+    conquest_clears: int = 0            # current-era portion (GM entries only)
 
 
 @dataclass(slots=True)
@@ -110,15 +113,18 @@ class ClearReport:
 
 @dataclass(slots=True)
 class NightfallReport:
-    """A player's Grandmaster endgame record: total GM clears (legacy GM Nightfalls +
-    current GM Conquests, combined), a per-activity breakdown, and their best legacy
-    per-strike Nightfall scores (a system Edge of Fate retired, so those are frozen
-    historical highs)."""
+    """A player's Grandmaster endgame record: total GM-and-above clears (legacy GM
+    Nightfalls + current GM Conquests + Ultimate Conquests, the Portal tier above GM,
+    all combined), a per-activity breakdown, and their best legacy per-strike
+    Nightfall scores (a system Edge of Fate retired, so those are frozen historical
+    highs). `conquest_clears` is the current-era (Conquest) portion of `gm_clears`,
+    so legacy = gm_clears - conquest_clears."""
 
     bungie_name: str
     gm_clears: int
     gm_entries: list["ClearStat"] = field(default_factory=list)
     best_scores: list[tuple[str, int]] = field(default_factory=list)  # (strike, high score)
+    conquest_clears: int = 0
 
 
 @dataclass(slots=True)
@@ -596,7 +602,7 @@ NIGHTFALL_SCORE_METRICS: dict[int, str] = {
     1118387860: "Exodus Crash",
     3207420772: "Exodus Crash",
     2894593528: "Fallen S.A.B.E.R.",
-    3146366866: "Insight Terminus",
+    3146366866: "The Insight Terminus",  # metric says "Insight Terminus"; matches the GM family name
     3139878529: "Lake of Shadows",
     3209483141: "Proving Grounds",
     2894079898: "Savathûn's Song",
@@ -695,17 +701,42 @@ def build_clear_report(
 
 
 def build_nightfall_report(
-    aggregates: list[dict], gm_groups: dict[str, set[int]], profile: dict, name: str
+    aggregates: list[dict],
+    gm_groups: dict[str, set[int]],
+    conquest_hashes: set[int],
+    profile: dict,
+    name: str,
 ) -> NightfallReport:
-    """A player's Grandmaster endgame report: GM clears (legacy GM Nightfalls + current
-    GM Conquests) totalled from AggregateActivityStats via the manifest GM groups, plus
+    """A player's Grandmaster endgame report: GM-and-above clears (legacy GM
+    Nightfalls + GM Conquests + Ultimate Conquests) totalled from
+    AggregateActivityStats via the manifest GM groups, split legacy vs current era
+    per entry via `conquest_hashes` (the Conquest subset of the GM hashes), plus
     their best legacy per-strike Nightfall scores from the Metrics component."""
-    clears = build_clear_report(aggregates, gm_groups, name)
+    completions: dict[int, int] = {}
+    for aggregate in aggregates:
+        for entry in aggregate.get("activities", []) or []:
+            activity_hash = int(entry.get("activityHash", 0) or 0)
+            completions[activity_hash] = completions.get(activity_hash, 0) + int(
+                _stat(entry.get("values", {}), "activityCompletions")
+            )
+
+    entries: list[ClearStat] = []
+    total = conquest_total = 0
+    for family, hashes in gm_groups.items():
+        clears = sum(completions.get(h, 0) for h in hashes)
+        if clears <= 0:
+            continue
+        conquest = sum(completions.get(h, 0) for h in hashes if h in conquest_hashes)
+        total += clears
+        conquest_total += conquest
+        entries.append(ClearStat(name=family, clears=clears, conquest_clears=conquest))
+    entries.sort(key=lambda e: e.clears, reverse=True)
     return NightfallReport(
         bungie_name=name,
-        gm_clears=clears.total_clears,
-        gm_entries=clears.entries,
+        gm_clears=total,
+        gm_entries=entries,
         best_scores=read_nightfall_scores(profile),
+        conquest_clears=conquest_total,
     )
 
 

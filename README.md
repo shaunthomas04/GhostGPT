@@ -27,7 +27,7 @@ You: how good is the second player at Salvation's Edge?
 | **God Roll Analysis** |  **Complete** | Ask for any weapon's god roll and get its [light.gg](https://www.light.gg) community god-roll page |
 | **Stat Optimizer** | **Complete** | Re-optimizes the stats of the build you're wearing and equips the result on your guardian |
 |  **Inventory Management** |  In progress | Search, list, and move items across characters, vault, and postmaster |
-|  **Activity Reports** |  In progress | Scout your fireteam: raid/dungeon clears, Trials, Crucible, Gambit, and GM reports |
+|  **Activity Reports** | **Complete** | Scout your fireteam: raid/dungeon clears, Trials, Crucible, Gambit, and GM reports |
 
 ##  God Roll Analysis 
 
@@ -74,17 +74,20 @@ characters), and postmaster pulls — all typo-tolerant, all defaulting to the g
 playing.
 Still to come: full natural-language build generation.
 
-##  Activity Reports (Player Scouting) — in progress
+##  Activity Reports (Player Scouting)
 
 Scout the players in your recent activities and ask how good they are: raid and dungeon clear
 reports (with verified fastest full clears), Trials, Crucible, Competitive, Iron Banner,
-Gambit, and Grandmaster reports, plus whole-roster rankings. The UI renders each lookup as a
-structured card with Ghost's one-line take.
+Gambit, and Grandmaster reports (legacy GM Nightfalls, GM Conquests, and Ultimate Conquests
+combined into one lifetime record, with the legacy/current-era split shown), plus
+whole-roster rankings. The UI renders each lookup as a structured card with Ghost's one-line
+take.
 
-Known rough edges (why this is still in progress):
+Known limitations (inherent to Bungie's API):
 
-- **Grandmaster tracking is unverified.** The Edge of Fate replaced GM Nightfalls with GM
-  Conquests; the combined counting hasn't been validated against a known-good source.
+- **Fastest full clears** are verified by checking a player's 25 shortest completions per
+  activity against their PGCRs, so a heavy checkpoint-farmer can show "no full clear" even
+  though one exists deeper in their history. Clear totals are unaffected.
 - **Iron Banner** falls back to activity-history aggregation when Bungie's per-mode bucket is
   empty (a known API bug), which can undercount very old play.
 - Per-playlist lifetime totals can differ by a few percent from sites that bank their own

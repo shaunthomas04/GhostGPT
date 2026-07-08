@@ -74,6 +74,7 @@ class ManifestService:
         self._raids: dict[str, set[int]] = {}       # raid name -> its activity hashes
         self._dungeons: dict[str, set[int]] = {}    # dungeon name -> its activity hashes
         self._grandmasters: dict[str, set[int]] = {}  # GM strike/conquest name -> hashes
+        self._gm_conquests: set[int] = set()  # current-era (Conquest) subset of GM hashes
         # Armor sets (Edge of Fate set-bonus system): set hash -> display name, the
         # inverted item hash -> set hash membership index, and each set's bonus perks
         # as (required piece count, perk name, perk description).
@@ -94,7 +95,8 @@ class ManifestService:
             paths = meta["jsonWorldComponentContentPaths"]["en"]
             self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
             (
-                self._activities, self._raids, self._dungeons, self._grandmasters
+                self._activities, self._raids, self._dungeons, self._grandmasters,
+                self._gm_conquests,
             ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
             self._set_names, self._item_sets, self._set_perks = await self._load_item_sets(
                 client,
@@ -135,14 +137,18 @@ class ManifestService:
 
     async def _load_activity_defs(
         self, client: httpx.AsyncClient, path: str | None
-    ) -> tuple[dict[int, str], dict[str, set[int]], dict[str, set[int]], dict[str, set[int]]]:
+    ) -> tuple[
+        dict[int, str], dict[str, set[int]], dict[str, set[int]], dict[str, set[int]],
+        set[int],
+    ]:
         """Load DestinyActivityDefinition down to hash -> [name, is_raid, is_dungeon],
         cached on disk. Returns (hash -> name) for general lookups plus raid, dungeon,
-        and Grandmaster family maps (name -> hashes) for clear reporting. One activity
-        (e.g. "King's Fall") spans several hashes (normal/master/legacy), so they're
-        grouped by cleaned display name."""
+        and Grandmaster family maps (name -> hashes) for clear reporting, and the
+        current-era (Conquest) subset of the GM hashes so reports can split legacy vs
+        current play. One activity (e.g. "King's Fall") spans several hashes
+        (normal/master/legacy), so they're grouped by cleaned display name."""
         if not path:
-            return {}, {}, {}, {}
+            return {}, {}, {}, {}, set()
         cache_file = self._cache_dir / f"activitymodes4-{self._version}.json"
         if cache_file.exists():
             raw: dict[str, list[Any]] = json.loads(cache_file.read_text())
@@ -166,7 +172,7 @@ class ManifestService:
                 old.unlink()
             cache_file.write_text(json.dumps(raw))
 
-        return _group_activities(raw)
+        return (*_group_activities(raw), _gm_conquest_hashes(raw))
 
     async def _load_item_sets(
         self, client: httpx.AsyncClient, path: str | None, perks_path: str | None
@@ -285,10 +291,26 @@ class ManifestService:
         return self._dungeons
 
     def grandmaster_groups(self) -> dict[str, set[int]]:
-        """Grandmaster strike/conquest name -> its activity hashes. Covers legacy GM
-        Nightfalls and the GM Conquests that replaced them (Edge of Fate), so a
-        player's GM clears total across both eras."""
+        """Grandmaster-and-above strike/conquest name -> its activity hashes. Covers
+        legacy GM Nightfalls (Ordeal and named eras), the GM Conquests that replaced
+        them (Edge of Fate), and Ultimate Conquests (the tier above GM, folded into
+        the GM record), so a player's GM clears total across every era and tier."""
         return self._grandmasters
+
+    def gm_conquest_hashes(self) -> set[int]:
+        """The current-era subset of the GM hashes: GM & Ultimate Conquests (the
+        Portal system). Any GM hash not in here is legacy (pre–Edge of Fate), which
+        is how the Nightfall report splits a player's clears by era."""
+        return self._gm_conquests
+
+
+def _gm_conquest_hashes(raw: dict[str, list[Any]]) -> set[int]:
+    """The current-era GM hashes: GM & Ultimate Conquests. Everything else in the
+    grandmaster groups is a legacy (pre–Edge of Fate) GM Nightfall."""
+    return {
+        int(h) for h, (name, *_rest) in raw.items()
+        if _is_grandmaster_nightfall(name) and "conquest" in name.casefold()
+    }
 
 
 def _clean_activity_family_name(name: str) -> str:
@@ -301,23 +323,51 @@ def _clean_activity_family_name(name: str) -> str:
 
 
 def _is_grandmaster_nightfall(name: str) -> bool:
-    """True for the GM strike lineage: legacy GM Nightfalls and the GM Conquests that
-    replaced them. Requires "grandmaster" plus a strike context ("nightfall"/"conquest")
-    so unrelated GM activities (e.g. "Excision: Grandmaster") are excluded."""
+    """True for the GM-and-above lineage across all eras: The Ordeal GMs
+    ("The Ordeal: Grandmaster: Broodhold"), the named GM Nightfalls ("Nightfall
+    Grandmaster: The Corrupted"), the GM Conquests that replaced them
+    ("Grandmaster Conquest: Arms Dealer: Customize"), and Ultimate Conquests — the
+    Portal tier ABOVE Grandmaster, folded into the GM record (product decision
+    2026-07-07). Requires "grandmaster" plus a strike context
+    ("nightfall"/"conquest"/"ordeal") so unrelated GM activities (e.g.
+    "Excision: Grandmaster") are excluded."""
     low = name.casefold()
-    return "grandmaster" in low and ("nightfall" in low or "conquest" in low)
+    if "ultimate conquest" in low:
+        return True
+    return "grandmaster" in low and (
+        "nightfall" in low or "conquest" in low or "ordeal" in low
+    )
+
+
+# Era wrappers that precede the strike name in a GM activity's title, stripped
+# iteratively by _clean_gm_name: "The Ordeal: Grandmaster: Broodhold" → "Broodhold".
+# Strike names never start with these words, so stripping can't eat a real name.
+_GM_PREFIXES: frozenset[str] = frozenset({
+    "nightfall", "nightfall grandmaster", "grandmaster", "grandmaster conquest",
+    "ultimate conquest", "the ordeal",
+})
+
+# What's left of a rotating GM's name once the era wrappers are stripped — these carry
+# no strike name at all ("Nightfall: Grandmaster", "Nightfall: The Ordeal: Grandmaster",
+# a bare "Nightfall Grandmaster"), so they all pool into one "Grandmaster Nightfall"
+# family.
+_GM_GENERIC: frozenset[str] = frozenset({"grandmaster", "nightfall grandmaster", "nightfall"})
 
 
 def _clean_gm_name(name: str) -> str:
-    """Reduce a GM activity name to its strike/conquest, so both eras of the same
-    activity group together: "Nightfall Grandmaster: The Corrupted" and a "Grandmaster
-    Conquest: The Corrupted" both become "The Corrupted". The bare rotating legacy GM
-    ("Nightfall: Grandmaster") becomes "Grandmaster Nightfall"."""
+    """Reduce a GM activity name to its strike/conquest, so every era of the same
+    activity groups together: "The Ordeal: Grandmaster: Broodhold" and "Nightfall
+    Grandmaster: Broodhold" both become "Broodhold" (verified against the live
+    manifest 2026-07-07). Rotating GMs with no strike in the name become
+    "Grandmaster Nightfall"."""
     base = re.sub(r"\s*:\s*customize\s*$", "", name, flags=re.IGNORECASE)  # drop ": Customize"
-    if ":" in base:
-        tail = base.split(":", 1)[1].strip()
-        base = "Grandmaster Nightfall" if tail.casefold() == "grandmaster" else tail
-    return base.strip() or name.strip()
+    parts = [p.strip() for p in base.split(":")]
+    while len(parts) > 1 and parts[0].casefold() in _GM_PREFIXES:
+        parts.pop(0)
+    strike = ": ".join(parts).strip()
+    if strike.casefold() in _GM_GENERIC:
+        return "Grandmaster Nightfall"
+    return strike or name.strip()
 
 
 # Bungie's manifest doesn't set the dungeon mode on some newer dungeons (Vesper's
@@ -374,6 +424,18 @@ def _group_activities(
             fam["raid"] = True
         if is_dungeon or known_dungeon:
             fam["dungeon"] = True
+
+    # GM Conquest names shorten their strike's Nightfall-era name two ways (verified
+    # against the live manifest 2026-07-07): the leading "The " is dropped ("Arms
+    # Dealer" vs "The Arms Dealer") and a "Battleground" infix is dropped ("Heist
+    # Mars" vs "Heist Battleground: Mars"). Merge each pair under the legacy name so
+    # one strike's clears total across eras.
+    for short in [n for n in grandmasters if f"The {n}" in grandmasters]:
+        grandmasters[f"The {short}"] |= grandmasters.pop(short)
+    for long in [n for n in grandmasters if " Battleground:" in n]:
+        short = long.replace(" Battleground:", "")
+        if short in grandmasters:
+            grandmasters[long] |= grandmasters.pop(short)
 
     raids: dict[str, set[int]] = {}
     dungeons: dict[str, set[int]] = {}

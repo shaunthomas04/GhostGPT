@@ -846,6 +846,12 @@ async def _pull_many(
 # ── Player Scouting helpers ──────────────────────────────────────────────────
 
 
+def _normalize_handle(name: str) -> str:
+    """Casefold a Bungie handle and collapse separator runs (spaces, underscores,
+    hyphens) to single spaces, so "big ragga" matches "big_ragga_the_opp_stoppa"."""
+    return re.sub(r"[\s_\-]+", " ", name.casefold()).strip()
+
+
 def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | None:
     """Pick a participant from a cached roster by Bungie name, by position
     ("second", "3"), or "last" — so follow-ups like "analyze the second player"
@@ -864,13 +870,21 @@ def _resolve_participant(roster: ScoutedActivity, query: str) -> Participant | N
         index = int(q) - 1
         if 0 <= index < len(parts):
             return parts[index]
-    # Fuzzy by full Bungie name, then by the name part before the "#1234" tag.
+    # Fuzzy by full Bungie name, then by the name part before the "#1234" tag
+    # (separator-normalized: exact, then substring, then edit distance).
     full_names = [p.bungie_name for p in parts]
     resolved = _fuzzy_resolve(query, full_names)
     if resolved is not None:
         return next(p for p in parts if p.bungie_name == resolved)
-    by_handle = {p.bungie_name.split("#")[0].casefold(): p for p in parts}
-    best = difflib.get_close_matches(q, list(by_handle), n=1, cutoff=_FUZZY_CUTOFF)
+    by_handle = {_normalize_handle(p.bungie_name.split("#")[0]): p for p in parts}
+    q_handle = _normalize_handle(q)
+    if q_handle in by_handle:
+        return by_handle[q_handle]
+    if len(q_handle) >= 3:  # substring tier; too-short queries would match anyone
+        for handle, participant in by_handle.items():
+            if q_handle in handle:
+                return participant
+    best = difflib.get_close_matches(q_handle, list(by_handle), n=1, cutoff=_FUZZY_CUTOFF)
     return by_handle[best[0]] if best else None
 
 
@@ -1087,13 +1101,14 @@ def _full_clear_status(stat: Any) -> FullClearStatus:
 
 
 def _clear_entry(stat: Any) -> ClearEntry:
-    """Build a schema ClearEntry from a scouting.ClearStat (raid/dungeon record)."""
+    """Build a schema ClearEntry from a scouting.ClearStat (raid/dungeon/GM record)."""
     return ClearEntry(
         name=stat.name,
         clears=stat.clears,
         fastest_seconds=stat.fastest_seconds,
         fastest_display=_fmt_duration(stat.fastest_seconds) if stat.fastest_seconds else None,
         full_clear=_full_clear_status(stat),
+        conquest_clears=stat.conquest_clears,
     )
 
 
@@ -1151,6 +1166,16 @@ _CLEAR_KINDS: dict[str, tuple[int, str]] = {
 }
 _MAX_HISTORY_PAGES = 3        # 250 activities/page — covers all but the most prolific
 _MAX_PGCR_CHECKS = 25         # scan shortest-first; the fastest full clear is early
+
+# Standing caveat on every clear report: Bungie's completion counter can't tell a
+# start-to-finish run from a final-encounter checkpoint join, so the count alone
+# never proves someone ran the whole activity. Only the "fastest full clear" times
+# are PGCR-verified fresh runs.
+_CLEARS_NOTE = (
+    "  Note: a clear counts being there when the FINAL encounter was completed — it "
+    "doesn't mean the player ran the whole activity from the start. Only the fastest "
+    "full clear times are verified start-to-finish runs."
+)
 _MAX_TRIALS_PAGES = 10        # ~2500 Trials matches/character — plenty for K/D + win rate
 _MAX_IRON_BANNER_PAGES = 10   # history fallback when Bungie's IB aggregate bucket is empty
 
@@ -1370,9 +1395,10 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         return report
 
     async def _nightfall_report_for(participant: Participant) -> NightfallReport:
-        """Build (and cache) a player's Grandmaster endgame report: GM clears (legacy
-        GM Nightfalls + current GM Conquests) from AggregateActivityStats via the
-        manifest GM groups, plus best legacy per-strike Nightfall scores from Metrics."""
+        """Build (and cache) a player's Grandmaster endgame report: GM-and-above
+        clears (legacy GM Nightfalls + GM Conquests + Ultimate Conquests) from
+        AggregateActivityStats via the manifest GM groups, plus best legacy
+        per-strike Nightfall scores from Metrics."""
         cached = ctx.nightfall_reports.get(participant.membership_id)
         if cached is not None:
             return cached
@@ -1384,7 +1410,8 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         except BungieAPIError:
             profile = {}
         report = build_nightfall_report(
-            aggregates, ctx.manifest.grandmaster_groups(), profile, participant.bungie_name
+            aggregates, ctx.manifest.grandmaster_groups(),
+            ctx.manifest.gm_conquest_hashes(), profile, participant.bungie_name,
         )
         ctx.nightfall_reports[participant.membership_id] = report
         return report
@@ -1442,10 +1469,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             if e.fastest_seconds:
                 detail = f" — fastest full clear {_fmt_duration(e.fastest_seconds)}"
             elif e.full_clears_checked:
-                detail = " — no full clear (checkpoint completions only)"
+                detail = " — no full clear verified (their fastest completions were checkpoint runs)"
             else:
                 detail = ""
             lines.append(f"  - {e.name}: {e.clears} clears{detail}")
+        lines.append(_CLEARS_NOTE)
         return ClearReportResponse(
             kind="raid_report" if kind == "raid" else "dungeon_report",
             activity_kind="raid" if kind == "raid" else "dungeon",
@@ -2293,14 +2321,15 @@ def create_tools(ctx: SessionContext) -> list[Any]:
 
     @tool
     async def nightfall_report(player: str = "") -> str:
-        """How good a player is at GRANDMASTER endgame content — Nightfalls and the GM
-        Conquests that replaced them in The Edge of Fate. Reports lifetime Grandmaster
-        clears (both eras combined), the top GM activities, and best legacy per-strike
+        """How good a player is at GRANDMASTER endgame content — Nightfalls, the GM
+        Conquests that replaced them in The Edge of Fate, and Ultimate Conquests (the
+        tier above GM, counted in). Reports lifetime Grandmaster-and-above clears
+        (every era combined), the top GM activities, and best legacy per-strike
         Nightfall scores. Use this for ANY question about a player's Nightfall /
-        Grandmaster / GM ability ("how good is X at Nightfalls?", "how many GMs has X
-        done?", "X's best Nightfall score?"). Identify the player by Bungie name,
-        position ("second"), or "last"; a full Bungie name (Guardian#1234) is looked up
-        directly even if they weren't in the scouted activity."""
+        Grandmaster / GM / Conquest ability ("how good is X at Nightfalls?", "how many
+        GMs has X done?", "X's best Nightfall score?"). Identify the player by Bungie
+        name, position ("second"), or "last"; a full Bungie name (Guardian#1234) is
+        looked up directly even if they weren't in the scouted activity."""
         p = await _resolve_player(ctx, player)
         if p is None:
             return _unresolved_notice(ctx, player, "nightfall_report")
@@ -2312,19 +2341,34 @@ def create_tools(ctx: SessionContext) -> list[Any]:
                 f"{p.bungie_name} has no Grandmaster clears or Nightfall scores on record "
                 "(never played them, or their profile is private)."
             ))
+        legacy_clears = report.gm_clears - report.conquest_clears
         lines = [
             f"{p.bungie_name} — Grandmaster Nightfalls & Conquests (lifetime)",
-            f"  Grandmaster clears: {report.gm_clears}",
+            f"  Grandmaster clears: {report.gm_clears} — "
+            f"{legacy_clears} legacy (pre–Edge of Fate GM Nightfalls) · "
+            f"{report.conquest_clears} current era (GM & Ultimate Conquests)",
         ]
-        if report.gm_entries:
-            top = ", ".join(f"{e.name} ({e.clears})" for e in report.gm_entries[:3])
-            lines.append(f"  Top: {top}")
+        for e in report.gm_entries:
+            label = e.name
+            if e.name == "Grandmaster Nightfall":
+                # The weekly rotating GM's activity name carries no strike, so those
+                # clears can only be reported as one pooled bucket.
+                label += " (weekly rotation — strike not recorded by Bungie)"
+            if 0 < e.conquest_clears < e.clears:
+                era = f" ({e.clears - e.conquest_clears} legacy · {e.conquest_clears} current era)"
+            elif e.conquest_clears:
+                era = " (current era)"
+            else:
+                era = ""
+            lines.append(f"  - {label}: {e.clears} clears{era}")
         if report.best_scores:
-            scores = " · ".join(f"{strike} {score:,}" for strike, score in report.best_scores[:3])
+            scores = " · ".join(f"{strike} {score:,}" for strike, score in report.best_scores)
             lines.append(f"  Best Nightfall scores (legacy, pre–Edge of Fate): {scores}")
         return NightfallResponse(
             bungie_name=report.bungie_name,
             gm_clears=report.gm_clears,
+            legacy_clears=legacy_clears,
+            conquest_clears=report.conquest_clears,
             top_entries=[_clear_entry(e) for e in report.gm_entries],
             best_scores=[
                 NightfallScore(strike=strike, score=score) for strike, score in report.best_scores
@@ -2377,7 +2421,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         if entry.fastest_seconds:
             lines.append(f"  Fastest full clear: {_fmt_duration(entry.fastest_seconds)}")
         else:
-            lines.append("  Fastest full clear: none — completions were checkpoint-only")
+            lines.append(
+                "  Fastest full clear: none verified — their fastest completions "
+                "were checkpoint runs"
+            )
+        lines.append(_CLEARS_NOTE)
         return ActivityResponse(
             bungie_name=p.bungie_name,
             activity=family,

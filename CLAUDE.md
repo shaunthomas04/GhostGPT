@@ -24,7 +24,7 @@ Example interactions:
 | God Roll Analysis (light.gg link lookup) | ✅ COMPLETE |
 | Stat Optimizer (`optimize_stats`) | ✅ COMPLETE |
 | Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — full build generation still to come |
-| Activity Reports (player scouting) | 🚧 IN PROGRESS — GM tracking unverified; Iron Banner/per-playlist totals can diverge from third-party trackers |
+| Activity Reports (player scouting) | ✅ COMPLETE (2026-07-07) — GM tracking verified live across all eras (Ordeal GMs, named GM Nightfalls, GM Conquests — Conquest clears confirmed landing on the ": Customize" hashes). Ultimate Conquests (the Portal tier above GM) FOLD INTO the GM clear total (product decision 2026-07-07); Expert/Master Conquests stay excluded; reports show the legacy vs current-era split. Known limits (inherent): fastest-full-clear scan is budgeted (25 PGCRs per activity, shortest-first), so heavy checkpoint farmers can show "no full clear"; Iron Banner/per-playlist totals can diverge from third-party trackers |
 
 Keep this table and the README's "Feature Status" section in sync when a feature's
 state changes.

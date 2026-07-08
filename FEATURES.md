@@ -128,10 +128,17 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       record but is bounded by how far Bungie's history reaches (can undercount very
       old play vs PGCR-banking trackers). The LLM routes "Iron Banner"/"IB" here.
 - [x] Nightfall / Grandmaster report — `nightfall_report`. Lifetime GRANDMASTER clears
-      (legacy GM Nightfalls + the GM Conquests that replaced them in The Edge of Fate —
-      both carry "Grandmaster" in the manifest name, so a name-based filter
-      `grandmaster_groups()` spans both eras and stays current as content rotates),
-      totalled from AggregateActivityStats via the raid/dungeon clear engine
+      across all THREE eras (verified live 2026-07-07): The Ordeal GMs ("The Ordeal:
+      Grandmaster: Broodhold"), named GM Nightfalls, and the GM Conquests that replaced
+      them in The Edge of Fate — Conquest clears confirmed landing on the ": Customize"
+      hashes. All carry "Grandmaster" in the manifest name, so the name-based filter
+      `grandmaster_groups()` stays current as content rotates; one strike's eras merge
+      into one family even where Conquest names dropped a leading "The " or a
+      "Battleground" infix ("Arms Dealer" → "The Arms Dealer", "Heist Mars" → "Heist
+      Battleground: Mars"). Ultimate Conquests — the Portal tier ABOVE Grandmaster —
+      fold into the GM total (product decision 2026-07-07); Expert/Master Conquests
+      stay excluded (they map to the old Legend/Master tiers nobody counted).
+      Totalled from AggregateActivityStats via the raid/dungeon clear engine
       (`build_clear_report`), plus best legacy per-strike Nightfall scores from the
       Metrics component (`NIGHTFALL_SCORE_METRICS` — a FROZEN set, since EoF retired
       Nightfall scoring for the Portal's A/B rank; labeled historical, omitted when a
