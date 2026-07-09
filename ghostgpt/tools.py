@@ -59,12 +59,14 @@ from ghostgpt.build_engine.stat_calculator import (
     stat_mod_cost,
 )
 from ghostgpt.bungie_service import (
+    COMPONENT_CHARACTER_ACTIVITIES,
     COMPONENT_CHARACTER_EQUIPMENT,
     COMPONENT_CHARACTER_INVENTORIES,
     COMPONENT_CHARACTERS,
     COMPONENT_ITEM_SOCKETS,
     COMPONENT_METRICS,
     COMPONENT_PROFILE_INVENTORY,
+    COMPONENT_STRING_VARIABLES,
     BungieAPIError,
 )
 from ghostgpt.config import settings
@@ -95,7 +97,12 @@ from ghostgpt.scouting_schemas import (
     ScoutParticipant,
     ScoutResponse,
     TrialsResponse,
+    WeeklyActivityInfo,
+    WeeklyModifierInfo,
+    WeeklyResponse,
+    WeeklyTierInfo,
 )
+from ghostgpt.weekly import highlight_modifiers, parse_weekly
 from ghostgpt.scouting import (
     COMPETITIVE_MODE,
     GAMBIT_MODE,
@@ -2438,6 +2445,93 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         ).model_dump_json()
 
     @tool
+    async def weekly_report() -> str:
+        """What's going on in Destiny THIS WEEK (the weekly reset content): the
+        FEATURED raids and dungeons (this week's rotators — their weekly challenge
+        is active), every other rotator's availability, and the Nightfall tiers with their live
+        modifiers — the week's "burns": Surges (bonus outgoing element damage),
+        Threats (extra incoming element damage), Overcharged weapons, Champions,
+        Shields, and Banes. Use for ANY "this week" question: "what's the featured
+        raid/dungeon?", "what are this week's burns/surges/modifiers?", "what's the
+        nightfall this week?", "what should I run this week?", and pinnacle
+        questions ("what's the weekly pinnacle gear?") — weekly pinnacle rewards
+        were RETIRED in The Edge of Fate, and this report explains what replaced
+        them."""
+        try:
+            profile = await ctx.service.get_profile(
+                ctx.membership_type, ctx.membership_id,
+                [COMPONENT_CHARACTER_ACTIVITIES, COMPONENT_STRING_VARIABLES],
+            )
+        except BungieAPIError:
+            profile = {}
+        content = parse_weekly(
+            profile,
+            ctx.manifest.raid_groups(),
+            ctx.manifest.dungeon_groups(),
+            ctx.manifest.modifier_display,
+            ctx.manifest.activity_name,
+        )
+        if not (content.raids or content.dungeons or content.nightfalls):
+            return _notice("weekly_report", "no_record",
+                           "I couldn't read this week's activities from your profile.")
+
+        def mod_line(m: Any) -> str:
+            # Short descriptions ride along ("Arc Surge (25% bonus to outgoing Arc
+            # damage)"); long ones (champion lists etc.) stay name-only.
+            desc = m.description.strip().rstrip(".")
+            return f"{m.name} ({desc})" if desc and len(desc) <= 60 else m.name
+
+        def activity_line(a: Any) -> str:
+            top = next((t for t in a.tiers if t.label == "Master"), None)
+            mods = highlight_modifiers(top.modifiers) if top else []
+            tag = "FEATURED this week" if a.featured else "/".join(t.label for t in a.tiers)
+            line = f"  - {a.name} [{tag}]"
+            if mods:
+                line += ": " + "; ".join(mod_line(m) for m in mods)
+            return line
+
+        lines = ["This week in the system:"]
+        if content.raids:
+            lines.append("Raids:")
+            lines.extend(activity_line(a) for a in content.raids)
+        if content.dungeons:
+            lines.append("Dungeons:")
+            lines.extend(activity_line(a) for a in content.dungeons)
+        if content.nightfalls:
+            lines.append("Nightfall (this week's burns):")
+            for t in content.nightfalls:
+                mods = "; ".join(mod_line(m) for m in highlight_modifiers(t.modifiers))
+                lines.append(f"  - {t.label}: {mods}" if mods else f"  - {t.label}")
+        lines.append(
+            "  Note: weekly pinnacle rewards were retired in The Edge of Fate — "
+            "higher Portal difficulty tiers drop higher-tier gear instead."
+        )
+
+        def tier_info(t: Any) -> WeeklyTierInfo:
+            return WeeklyTierInfo(
+                label=t.label,
+                modifiers=[
+                    WeeklyModifierInfo(name=m.name, description=m.description)
+                    for m in t.modifiers
+                ],
+            )
+
+        def activity_info(a: Any) -> WeeklyActivityInfo:
+            return WeeklyActivityInfo(
+                name=a.name,
+                kind=a.kind,
+                featured=a.featured,
+                tiers=[tier_info(t) for t in a.tiers],
+            )
+
+        return WeeklyResponse(
+            raids=[activity_info(a) for a in content.raids],
+            dungeons=[activity_info(a) for a in content.dungeons],
+            nightfalls=[tier_info(t) for t in content.nightfalls],
+            summary="\n".join(lines),
+        ).model_dump_json()
+
+    @tool
     async def optimize_stats(
         targets: list[StatGoal],
         character_class: str = "",
@@ -2599,5 +2693,6 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         nightfall_report,
         activity_report,
         rank_players,
+        weekly_report,
         optimize_stats,
     ]

@@ -35,7 +35,9 @@ COMPONENT_ITEM_INSTANCES = 300         # per-instance energy capacity (build eng
 COMPONENT_ITEM_STATS = 304             # per-instance final stats (build engine)
 COMPONENT_ITEM_SOCKETS = 305           # currently-socketed perks/mods
 COMPONENT_ITEM_REUSABLE_PLUGS = 310    # every selectable perk/plug per socket (both columns)
+COMPONENT_CHARACTER_ACTIVITIES = 204   # available activities + live modifiers (weekly report)
 COMPONENT_METRICS = 1100               # tracked metrics (e.g. Trials flawless count)
+COMPONENT_STRING_VARIABLES = 1200      # profile string variables ({var:N} in modifier text)
 
 PROFILE_COMPONENTS = [
     COMPONENT_PROFILE_INVENTORY,

@@ -175,12 +175,30 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       and analyze/raid-report them directly; otherwise report "can't find them".
 
 ## Activities / World State (read-only)
-- [ ] Weekly activities — this week's raids/dungeons + reset countdown, and a
-      weekly activity's modifiers explained. Planned via public milestones (API
-      key only, no OAuth). Pulled from the build until finished.
-- [ ] Nightfall detail + selectable skulls + difficulty tiers (needs character
-      component 204 / OAuth — verify against a live account)
-- [ ] Pinnacle weekly checklist (live milestone completion state)
+- [x] Weekly content report — `weekly_report` (2026-07-08). This week's raids and
+      dungeons with FEATURED detection: a family is featured when one of its
+      availableActivities entries (profile component 204) carries the weekly
+      `challenges` objective — live-verified against community trackers. Master
+      availability is NOT the signal (Root of Nightmares had Master up unfeatured
+      the week this shipped). Current-expansion content (Desert Perpetual,
+      Equilibrium) always shows featured — its challenge is always active. Plus
+      the Nightfall tiers with live modifiers: Surges, Threats, Overcharged
+      weapons, Champions, Shields, Banes. Modifier text `{var:N}` placeholders are
+      resolved from ProfileStringVariables (component 1200) so "25% bonus" reads
+      as a real number. Deterministic parsing lives in `weekly.py`; modifier
+      names/descriptions come from a new stripped `modifierdefs-` manifest cache.
+      Raid challenge-mode rotation entries and unnamed modifiers are filtered;
+      "Customize"/"Matchmade" tier mirrors are skipped. NOTE: new raids/dungeons
+      that ship without manifest mode tags must be added to `_KNOWN_RAIDS` /
+      `_KNOWN_DUNGEONS` (The Desert Perpetual shipped untagged).
+- [x] Pinnacle question answered honestly (2026-07-07): The Edge of Fate RETIRED
+      weekly pinnacle rewards — character milestones carry no pinnacle reward
+      categories (verified live). weekly_report says gear tiers come from Portal
+      difficulty instead of inventing a checklist.
+- [ ] Reset countdown (milestone startDate/endDate are available on the public
+      milestones endpoint if wanted)
+- [ ] Nightfall strike NAME resolution — the rotator activities are literally
+      named "Nightfall: Expert" etc.; the week's strike name needs another source
 
 ## Orchestration (cross-cutting, per CLAUDE.md)
 - [ ] LangGraph graph with named nodes (intent_analysis, inventory_retrieval,

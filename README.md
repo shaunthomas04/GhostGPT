@@ -28,6 +28,7 @@ You: how good is the second player at Salvation's Edge?
 | **Stat Optimizer** | **Complete** | Re-optimizes the stats of the build you're wearing and equips the result on your guardian |
 |  **Inventory Management** |  In progress | Search, list, and move items across characters, vault, and postmaster |
 |  **Activity Reports** | **Complete** | Scout your fireteam: raid/dungeon clears, Trials, Crucible, Gambit, and GM reports |
+|  **Weekly Content Report** | **Complete** | This week's featured raids/dungeons and Nightfall burns (Surges, Threats, Champions, Banes) |
 
 ##  God Roll Analysis 
 
@@ -92,6 +93,15 @@ Known limitations (inherent to Bungie's API):
   empty (a known API bug), which can undercount very old play.
 - Per-playlist lifetime totals can differ by a few percent from sites that bank their own
   PGCR history.
+
+##  Weekly Content Report
+
+Ask "what's going on this week?" and get the weekly reset state straight from your profile:
+which raids and dungeons are **featured** (their weekly challenge is active — the same
+signal community trackers show), and the Nightfall tiers with their live modifiers —
+Surges, Threats, Overcharged weapons, Champions, and Banes, with real percentages resolved.
+Weekly *pinnacle* rewards were retired in The Edge of Fate (gear tier now comes from Portal
+difficulty), and the report says so instead of inventing a list.
 
 ## How It Works
 
