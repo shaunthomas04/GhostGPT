@@ -7,8 +7,12 @@ Overcharged weapons, Champions, Shields, Banes). No LLM, no network — pure
 translation of already-fetched Bungie payloads, mirroring `scouting.py`.
 
 Findings this module is built on (probed live 2026-07-07):
-- A legacy raid/dungeon is "featured" for the week when its MASTER version is in
-  the character's available activities; non-featured rotators offer Standard only.
+- A raid/dungeon is "featured" for the week when its activity entries carry a
+  weekly CHALLENGE objective (the `challenges` array on an availableActivity).
+  Master availability is NOT the signal — several rotators keep Master up in
+  weeks they aren't featured (live-verified against community trackers: the
+  challenge-bearing families matched the sites' featured raids/dungeons exactly,
+  while Master-up-only families did not).
 - Modifier descriptions embed "{var:N}" placeholders whose live values (e.g. the
   25 in "25% bonus") come from ProfileStringVariables (component 1200).
 - The Edge of Fate retired weekly pinnacle rewards — the character milestones
@@ -64,8 +68,17 @@ class WeeklyActivity:
 
     name: str            # family name ("Vow of the Disciple") or "Nightfall"
     kind: str            # "raid" | "dungeon" | "nightfall"
-    featured: bool       # legacy rotator with Master up this week
+    featured: bool       # this week's rotator (weekly challenge objective active)
     tiers: list[WeeklyTier] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class AvailableActivity:
+    """One availableActivities entry (component 204), reduced to what the weekly
+    report needs: the live modifiers and whether a weekly challenge is up."""
+
+    modifier_hashes: list[int] = field(default_factory=list)
+    has_challenge: bool = False
 
 
 @dataclass(slots=True)
@@ -97,19 +110,25 @@ def string_vars(profile: dict) -> dict[str, Any]:
     )
 
 
-def available_activities(profile: dict) -> dict[int, list[int]]:
-    """activity hash -> modifier hashes, unioned across every character's
+def available_activities(profile: dict) -> dict[int, AvailableActivity]:
+    """activity hash -> AvailableActivity, unioned across every character's
     availableActivities (component 204). Characters see the same weekly state,
     but the union guards against a character that hasn't unlocked something."""
-    merged: dict[int, list[int]] = {}
+    merged: dict[int, AvailableActivity] = {}
     for char in ((profile.get("characterActivities", {}) or {}).get("data", {}) or {}).values():
         for activity in char.get("availableActivities", []) or []:
             activity_hash = int(activity.get("activityHash", 0) or 0)
             if not activity_hash:
                 continue
             mods = [int(h) for h in activity.get("modifierHashes", []) or []]
-            if activity_hash not in merged or len(mods) > len(merged[activity_hash]):
-                merged[activity_hash] = mods
+            has_challenge = bool(activity.get("challenges"))
+            entry = merged.get(activity_hash)
+            if entry is None:
+                merged[activity_hash] = AvailableActivity(mods, has_challenge)
+                continue
+            if len(mods) > len(entry.modifier_hashes):
+                entry.modifier_hashes = mods
+            entry.has_challenge = entry.has_challenge or has_challenge
     return merged
 
 
@@ -156,7 +175,7 @@ def highlight_modifiers(modifiers: list[WeeklyModifier]) -> list[WeeklyModifier]
 
 
 def _family_activities(
-    available: dict[int, list[int]],
+    available: dict[int, AvailableActivity],
     groups: dict[str, set[int]],
     kind: str,
     display: Callable[[int], tuple[str, str]],
@@ -164,19 +183,23 @@ def _family_activities(
     svars: dict[str, Any],
 ) -> list[WeeklyActivity]:
     """Fold the available activities into per-family weekly entries for one kind
-    (raid or dungeon). Featured = a Master tier is up this week."""
+    (raid or dungeon). Featured = some version of the family carries this week's
+    challenge objective (Master being up is NOT the signal — see module doc)."""
     hash_to_family = {h: fam for fam, hashes in groups.items() for h in hashes}
     by_family: dict[str, dict[str, list[int]]] = {}
-    for activity_hash, mods in available.items():
+    challenged: set[str] = set()
+    for activity_hash, entry in available.items():
         family = hash_to_family.get(activity_hash)
         if family is None:
             continue
+        if entry.has_challenge:
+            challenged.add(family)
         label = _tier_label(activity_name(activity_hash), family)
         if label.casefold() in _SKIP_TIERS:
             continue
         tiers = by_family.setdefault(family, {})
-        if label not in tiers or len(mods) > len(tiers[label]):
-            tiers[label] = mods
+        if label not in tiers or len(entry.modifier_hashes) > len(tiers[label]):
+            tiers[label] = entry.modifier_hashes
 
     out: list[WeeklyActivity] = []
     for family, tiers in sorted(by_family.items()):
@@ -187,7 +210,7 @@ def _family_activities(
         out.append(WeeklyActivity(
             name=family,
             kind=kind,
-            featured=any(t.label == "Master" for t in tier_list),
+            featured=family in challenged,
             tiers=tier_list,
         ))
     out.sort(key=lambda a: (not a.featured, a.name))
@@ -195,7 +218,7 @@ def _family_activities(
 
 
 def _nightfall_tiers(
-    available: dict[int, list[int]],
+    available: dict[int, AvailableActivity],
     display: Callable[[int], tuple[str, str]],
     activity_name: Callable[[int], str],
     svars: dict[str, Any],
@@ -203,15 +226,15 @@ def _nightfall_tiers(
     """This week's Nightfall difficulties ("Nightfall: Expert", ...) with their
     modifiers — the modern home of the week's burns (Surges/Threats/Champions)."""
     tiers: dict[str, list[int]] = {}
-    for activity_hash, mods in available.items():
+    for activity_hash, entry in available.items():
         name = activity_name(activity_hash)
         if not name.casefold().startswith("nightfall"):
             continue
         label = _tier_label(name, "Nightfall")
         if label.casefold() in _SKIP_TIERS or label == "Standard":
             continue
-        if label not in tiers or len(mods) > len(tiers[label]):
-            tiers[label] = mods
+        if label not in tiers or len(entry.modifier_hashes) > len(tiers[label]):
+            tiers[label] = entry.modifier_hashes
     order = ["Advanced", "Expert", "Master", "Grandmaster", "Ultimate"]
     return [
         WeeklyTier(label=label, modifiers=_clean_modifiers(tiers[label], display, svars))

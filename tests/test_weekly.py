@@ -21,6 +21,7 @@ from ghostgpt.weekly import (
 # Activity hashes
 VOW_STANDARD, VOW_MASTER = 101, 102
 CROTA_STANDARD = 201
+RON_STANDARD, RON_MASTER = 111, 112  # Master up, but NOT featured (no challenge)
 DUALITY_STANDARD, DUALITY_MASTER = 301, 302
 NF_EXPERT, NF_GRANDMASTER, NF_CUSTOMIZE = 401, 402, 403
 
@@ -28,6 +29,8 @@ ACTIVITY_NAMES = {
     VOW_STANDARD: "Vow of the Disciple: Standard",
     VOW_MASTER: "Vow of the Disciple: Master",
     CROTA_STANDARD: "Crota's End: Standard",
+    RON_STANDARD: "Root of Nightmares: Standard",
+    RON_MASTER: "Root of Nightmares: Master",
     DUALITY_STANDARD: "Duality: Standard",
     DUALITY_MASTER: "Duality: Master",
     NF_EXPERT: "Nightfall: Expert",
@@ -35,8 +38,15 @@ ACTIVITY_NAMES = {
     NF_CUSTOMIZE: "Nightfall: Customize",
 }
 
-RAID_GROUPS = {"Vow of the Disciple": {VOW_STANDARD, VOW_MASTER}, "Crota's End": {CROTA_STANDARD}}
+RAID_GROUPS = {
+    "Vow of the Disciple": {VOW_STANDARD, VOW_MASTER},
+    "Crota's End": {CROTA_STANDARD},
+    "Root of Nightmares": {RON_STANDARD, RON_MASTER},
+}
 DUNGEON_GROUPS = {"Duality": {DUALITY_STANDARD, DUALITY_MASTER}}
+
+# The weekly challenge objective marker (shape mirrors Bungie's `challenges` array).
+_CHALLENGE = [{"objective": {"objectiveHash": 1, "complete": False}}]
 
 # Modifier hashes
 ARC_SURGE, ARC_THREAT, OVERCHARGE, CHAMPS, CHALLENGE, UNNAMED, BANES = 1, 2, 3, 4, 5, 6, 7
@@ -53,15 +63,21 @@ MODIFIERS = {
 
 
 def _profile() -> dict[str, Any]:
-    def act(h: int, mods: list[int]) -> dict[str, Any]:
-        return {"activityHash": h, "modifierHashes": mods}
+    def act(h: int, mods: list[int], challenged: bool = False) -> dict[str, Any]:
+        entry: dict[str, Any] = {"activityHash": h, "modifierHashes": mods}
+        if challenged:
+            entry["challenges"] = _CHALLENGE
+        return entry
 
     return {
         "characterActivities": {"data": {"char-1": {"availableActivities": [
-            act(VOW_STANDARD, [UNNAMED, CHALLENGE]),
-            act(VOW_MASTER, [ARC_SURGE, OVERCHARGE, CHAMPS, CHAMPS, CHALLENGE]),
+            act(VOW_STANDARD, [UNNAMED, CHALLENGE], challenged=True),
+            act(VOW_MASTER, [ARC_SURGE, OVERCHARGE, CHAMPS, CHAMPS, CHALLENGE], challenged=True),
             act(CROTA_STANDARD, [UNNAMED]),
-            act(DUALITY_STANDARD, []),
+            # Master is up but there's no weekly challenge → NOT featured.
+            act(RON_STANDARD, []),
+            act(RON_MASTER, [ARC_SURGE, CHAMPS]),
+            act(DUALITY_STANDARD, [], challenged=True),
             act(DUALITY_MASTER, [ARC_SURGE, CHAMPS]),
             act(NF_EXPERT, [ARC_THREAT, ARC_SURGE, BANES, CHAMPS]),
             act(NF_GRANDMASTER, [ARC_SURGE, CHAMPS]),
@@ -95,18 +111,27 @@ def test_string_vars_and_available_activities_read_components() -> None:
     profile = _profile()
     assert string_vars(profile)["900"] == 25
     available = available_activities(profile)
-    assert available[VOW_MASTER] == [ARC_SURGE, OVERCHARGE, CHAMPS, CHAMPS, CHALLENGE]
+    assert available[VOW_MASTER].modifier_hashes == [
+        ARC_SURGE, OVERCHARGE, CHAMPS, CHAMPS, CHALLENGE,
+    ]
+    assert available[VOW_MASTER].has_challenge is True
+    assert available[RON_MASTER].has_challenge is False
     assert string_vars({}) == {} and available_activities({}) == {}
 
 
 # ── parse_weekly ─────────────────────────────────────────────────────────────
 
 
-def test_featured_raid_detected_by_master_availability() -> None:
+def test_featured_detected_by_weekly_challenge_not_master() -> None:
     content = _parse()
     by_name = {a.name: a for a in content.raids}
     assert by_name["Vow of the Disciple"].featured is True
     assert by_name["Crota's End"].featured is False
+    # The live-verified distinction: Master up WITHOUT a weekly challenge is not
+    # featured (Root of Nightmares' real state the week this was built).
+    ron = by_name["Root of Nightmares"]
+    assert ron.featured is False
+    assert any(t.label == "Master" for t in ron.tiers)
     # Featured sorts first.
     assert content.raids[0].name == "Vow of the Disciple"
     assert content.dungeons[0].name == "Duality" and content.dungeons[0].featured
@@ -191,11 +216,13 @@ async def test_weekly_report_tool_summarizes_and_structures() -> None:
     assert data["kind"] == "weekly_report" and data["ok"] is True
     raids = {a["name"]: a for a in data["raids"]}
     assert raids["Vow of the Disciple"]["featured"] is True
+    assert raids["Root of Nightmares"]["featured"] is False  # Master up ≠ featured
     assert data["dungeons"][0]["name"] == "Duality"
     assert [t["label"] for t in data["nightfalls"]] == ["Expert", "Grandmaster"]
 
     summary = data["summary"]
-    assert "FEATURED this week — Master up" in summary
+    assert "Vow of the Disciple [FEATURED this week]" in summary
+    assert "Root of Nightmares [Standard/Master]" in summary
     assert "Arc Threat (25% increase to incoming Arc damage)" in summary
     assert "retired in The Edge of Fate" in summary  # the pinnacle note
 

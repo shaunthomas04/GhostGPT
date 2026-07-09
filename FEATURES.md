@@ -175,10 +175,14 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       and analyze/raid-report them directly; otherwise report "can't find them".
 
 ## Activities / World State (read-only)
-- [x] Weekly content report — `weekly_report` (2026-07-07). This week's raids and
-      dungeons with FEATURED detection (a rotator is featured when its Master
-      version is in the character's availableActivities — profile component 204),
-      plus the Nightfall tiers with live modifiers: Surges, Threats, Overcharged
+- [x] Weekly content report — `weekly_report` (2026-07-08). This week's raids and
+      dungeons with FEATURED detection: a family is featured when one of its
+      availableActivities entries (profile component 204) carries the weekly
+      `challenges` objective — live-verified against community trackers. Master
+      availability is NOT the signal (Root of Nightmares had Master up unfeatured
+      the week this shipped). Current-expansion content (Desert Perpetual,
+      Equilibrium) always shows featured — its challenge is always active. Plus
+      the Nightfall tiers with live modifiers: Surges, Threats, Overcharged
       weapons, Champions, Shields, Banes. Modifier text `{var:N}` placeholders are
       resolved from ProfileStringVariables (component 1200) so "25% bonus" reads
       as a real number. Deterministic parsing lives in `weekly.py`; modifier

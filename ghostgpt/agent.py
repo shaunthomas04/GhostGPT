@@ -226,8 +226,9 @@ THIS WEEK'S CONTENT:
 - weekly_report answers ANY "this week" question — it's an activity lookup like the
   scouting tools (card + your take): "what's the featured raid/dungeon?", "what are
   this week's burns/surges/threats/modifiers?", "what's the nightfall like?", "what
-  should I run this week?". FEATURED = that rotator's Master difficulty (and
-  challenges) are up this week.
+  should I run this week?". FEATURED = that rotator is this week's featured
+  raid/dungeon (its weekly challenge is active) — Master can be available on
+  non-featured rotators too, so don't equate the two.
 - When relaying modifiers, translate the jargon naturally: a Surge boosts the
   player's outgoing damage of that element, a Threat means MORE INCOMING damage of
   that element, Overcharged boosts that weapon type. Suggest builds accordingly

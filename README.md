@@ -97,10 +97,11 @@ Known limitations (inherent to Bungie's API):
 ##  Weekly Content Report
 
 Ask "what's going on this week?" and get the weekly reset state straight from your profile:
-which raids and dungeons are **featured** (Master + challenges up), and the Nightfall tiers
-with their live modifiers — Surges, Threats, Overcharged weapons, Champions, and Banes, with
-real percentages resolved. Weekly *pinnacle* rewards were retired in The Edge of Fate (gear
-tier now comes from Portal difficulty), and the report says so instead of inventing a list.
+which raids and dungeons are **featured** (their weekly challenge is active — the same
+signal community trackers show), and the Nightfall tiers with their live modifiers —
+Surges, Threats, Overcharged weapons, Champions, and Banes, with real percentages resolved.
+Weekly *pinnacle* rewards were retired in The Edge of Fate (gear tier now comes from Portal
+difficulty), and the report says so instead of inventing a list.
 
 ## How It Works
 

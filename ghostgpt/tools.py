@@ -2447,8 +2447,8 @@ def create_tools(ctx: SessionContext) -> list[Any]:
     @tool
     async def weekly_report() -> str:
         """What's going on in Destiny THIS WEEK (the weekly reset content): the
-        FEATURED raids and dungeons (Master difficulty + challenges up this week),
-        every other rotator's availability, and the Nightfall tiers with their live
+        FEATURED raids and dungeons (this week's rotators — their weekly challenge
+        is active), every other rotator's availability, and the Nightfall tiers with their live
         modifiers — the week's "burns": Surges (bonus outgoing element damage),
         Threats (extra incoming element damage), Overcharged weapons, Champions,
         Shields, and Banes. Use for ANY "this week" question: "what's the featured
@@ -2484,8 +2484,7 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         def activity_line(a: Any) -> str:
             top = next((t for t in a.tiers if t.label == "Master"), None)
             mods = highlight_modifiers(top.modifiers) if top else []
-            tag = "FEATURED this week — Master up" if a.featured else \
-                "/".join(t.label for t in a.tiers)
+            tag = "FEATURED this week" if a.featured else "/".join(t.label for t in a.tiers)
             line = f"  - {a.name} [{tag}]"
             if mods:
                 line += ": " + "; ".join(mod_line(m) for m in mods)

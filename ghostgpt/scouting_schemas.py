@@ -284,8 +284,10 @@ class WeeklyTierInfo(BaseModel):
 
 
 class WeeklyActivityInfo(BaseModel):
-    """One raid/dungeon as it stands this week. ``featured`` = its Master version
-    is up this week (the legacy-rotator weekly rotation signal)."""
+    """One raid/dungeon as it stands this week. ``featured`` = it's this week's
+    rotator: a version of it carries the weekly challenge objective. (Master
+    availability alone is NOT the signal — non-featured rotators can have Master
+    up too.)"""
 
     name: str
     kind: Literal["raid", "dungeon"]
