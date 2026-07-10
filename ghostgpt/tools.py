@@ -133,6 +133,7 @@ from ghostgpt.scouting import (
     parse_gambit,
     parse_iron_banner,
     parse_pgcr,
+    ranking_kind,
     participant_from_membership,
     pgcr_duration_seconds,
     pgcr_is_full_clear,
@@ -2018,41 +2019,106 @@ def create_tools(ctx: SessionContext) -> list[Any]:
             summary="\n".join(lines),
         ).model_dump_json()
 
+    async def _ranking_row(
+        p: Participant, kind: str
+    ) -> tuple[tuple[float, ...], str, str, PlayerExperience | None]:
+        """(sort key, rating, detail line, experience|None) for one player on the
+        given ranking dimension. Reuses the per-player report caches, so a
+        follow-up single-player question costs nothing extra."""
+        if kind == "trials":
+            t = await _trials_report_for(p)
+            if not t.matches:
+                return (0.0, 0.0, 0.0), "", "no Trials record", None
+            detail = f"{t.kd} K/D · {round(t.win_rate * 100)}% wins · {t.matches} matches"
+            return (t.kd, t.win_rate, float(t.matches)), t.rating, detail, None
+        if kind == "crucible":
+            c = await _crucible_report_for(p)
+            if not c.matches:
+                return (0.0, 0.0, 0.0), "", "no PvP record", None
+            detail = f"{c.kd} K/D · {round(c.win_rate * 100)}% wins · {c.matches} matches"
+            return (c.kd, c.win_rate, float(c.matches)), "", detail, None
+        if kind == "gambit":
+            g = await _gambit_report_for(p)
+            if not g.matches:
+                return (0.0, 0.0, 0.0), "", "no Gambit record", None
+            detail = (f"{round(g.win_rate * 100)}% wins · {g.invasion_kills} invasion "
+                      f"kills · {g.matches} matches")
+            return (g.win_rate, float(g.invasion_kills), float(g.matches)), "", detail, None
+        if kind == "nightfall":
+            n = await _nightfall_report_for(p)
+            detail = f"{n.gm_clears} GM clears" if n.gm_clears else "no GM clears"
+            return (float(n.gm_clears),), "", detail, None
+        # raid / dungeon / experience — all read the overall endgame record.
+        e = await _experience_for(p)
+        kd = f" · PvP K/D {e.pvp_kd}" if e.pvp_kd is not None else ""
+        if kind == "dungeon":
+            key = (float(e.dungeon_clears), float(e.raid_clears), float(e.total_activities))
+            detail = f"{e.dungeon_clears} dungeons · {e.raid_clears} raids · {e.total_activities} activities{kd}"
+        else:
+            key = (float(e.raid_clears), float(e.dungeon_clears), float(e.total_activities))
+            detail = f"{e.raid_clears} raids · {e.dungeon_clears} dungeons · {e.total_activities} activities{kd}"
+        return key, e.rating, detail, e
+
     @tool
     async def rank_players() -> str:
-        """Rank EVERYONE in the most recently scouted roster by endgame experience
-        (raid clears, then dungeon clears, then total activities). Answers "who's
-        the most experienced raider?", "rank everyone from my last raid", "who has
-        the most clears?". Run scout_players first."""
-        if ctx.last_scout is None or not ctx.last_scout.participants:
+        """COMPARE everyone in the most recently scouted roster, ranked by WHAT THE
+        ROSTER WAS DOING: a raid roster ranks by raiding, a dungeon roster by
+        dungeons, Trials by Trials skill (K/D + win rate), Crucible/Iron Banner/
+        Competitive by lifetime PvP performance, Gambit by wins + invasions,
+        Nightfalls by Grandmaster clears — anything else by overall endgame
+        experience. This is THE answer for any question about the GROUP as a whole
+        — "how good is my fireteam?", "rate my team", "who's carrying?", "rank
+        everyone from my last raid". Run scout_players first
+        (activity_type="fireteam" for fireteam questions), then ALWAYS follow with
+        this — never stop at the name list when the user asked how good the group
+        is."""
+        roster = ctx.last_scout
+        if roster is None or not roster.participants:
             return _notice("rank_players", "needs_scout",
                            "Scout a roster first — ask who was in your last raid or activity.")
-        ranked: list[PlayerExperience] = []
-        for p in ctx.last_scout.participants:
-            if not p.membership_id:
-                continue  # private account — no public stats to rank
-            ranked.append(await _experience_for(p))
-        if not ranked:
+        public = [p for p in roster.participants if p.membership_id]
+        if not public:
             return _notice("rank_players", "no_record",
                            "Nobody in that roster has public stats to rank.")
-        ranked.sort(
-            key=lambda e: (e.raid_clears, e.dungeon_clears, e.total_activities),
-            reverse=True,
-        )
-        lines = [f"Experience ranking — most recent {ctx.last_scout.activity_name}:"]
+
+        kind = ranking_kind(roster.modes)
+        ranked_by = {
+            "trials": "Trials of Osiris performance",
+            "gambit": "Gambit performance",
+            "crucible": "Crucible performance",
+            "raid": "raiding experience",
+            "dungeon": "dungeon experience",
+            "nightfall": "Grandmaster clears",
+        }.get(kind, "endgame experience")
+
+        # Each player's stats are independent — fetch them concurrently, so the
+        # comparison costs one player's latency, not the sum (a 6-player Trials
+        # roster measured 55s sequential; the fetches dominate).
+        row_data = await asyncio.gather(*(_ranking_row(p, kind) for p in public))
+        rows = [(p, *data) for p, data in zip(public, row_data)]
+        rows.sort(key=lambda row: row[1], reverse=True)
+
+        lines = [
+            f"Fireteam comparison — most recent {roster.activity_name} "
+            f"(ranked by {ranked_by}):"
+        ]
         entries: list[RankingEntry] = []
-        for i, e in enumerate(ranked, 1):
-            lines.append(f"  {i}. {e.bungie_name} — {e.rating} ({e.raid_clears} raid clears)")
+        for i, (p, _key, rating, detail, exp) in enumerate(rows, 1):
+            tier = f"{rating} — " if rating else ""
+            lines.append(f"  {i}. {p.bungie_name} — {tier}{detail}")
             entries.append(RankingEntry(
                 rank=i,
-                bungie_name=e.bungie_name,
-                rating=e.rating,
-                raid_clears=e.raid_clears,
-                dungeon_clears=e.dungeon_clears,
-                total_activities=e.total_activities,
+                bungie_name=p.bungie_name,
+                rating=rating,
+                detail=detail,
+                raid_clears=exp.raid_clears if exp else 0,
+                dungeon_clears=exp.dungeon_clears if exp else 0,
+                total_activities=exp.total_activities if exp else 0,
+                pvp_kd=exp.pvp_kd if exp else None,
             ))
         return PlayerRankingResponse(
-            activity_name=ctx.last_scout.activity_name,
+            activity_name=roster.activity_name,
+            ranked_by=ranked_by,
             entries=entries,
             summary="\n".join(lines),
         ).model_dump_json()

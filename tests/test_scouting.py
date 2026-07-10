@@ -744,6 +744,63 @@ async def test_rank_players_orders_by_raid_clears() -> None:
     assert [e["bungie_name"] for e in entries] == ["Ace#0001", "Cy#0003", "Bex#0002"]
     assert [e["rank"] for e in entries] == [1, 2, 3]
     assert entries[0]["rating"] == RATING_EXPERT
+    # The roster's PGCR is a raid (mode 4), so the comparison ranks by RAIDING and
+    # says so — per-player clears/activity volume ride along in `detail`.
+    assert data["ranked_by"] == "raiding experience"
+    assert "Fireteam comparison" in data["summary"]
+    assert "ranked by raiding experience" in data["summary"]
+    assert entries[0]["detail"] == "80 raids · 0 dungeons · 2000 activities"
+    assert entries[0]["pvp_kd"] is None  # _stats() gives these players no PvP record
+
+
+async def test_rank_players_ranks_trials_roster_by_trials_skill() -> None:
+    # The scouted activity is a Trials match (PGCR modes carry AllPvP + Trials),
+    # so the comparison must rank by Trials K/D — not raid clears.
+    def trials_match(kills: int, deaths: int, won: bool) -> dict[str, Any]:
+        return {"values": {
+            "kills": _leaf(kills), "deaths": _leaf(deaths), "assists": _leaf(0),
+            "standing": _leaf(0 if won else 1), "completed": _leaf(1.0),
+        }}
+
+    pgcr = _pgcr()
+    pgcr["activityDetails"]["mode"] = 84
+    pgcr["activityDetails"]["modes"] = [5, 84]
+    service = StubScoutService(
+        pgcr=pgcr,
+        profile_by_member={
+            "p1": {"characters": {"data": {"char-p1": {}}}},
+            "p2": {"characters": {"data": {"char-p2": {}}}},
+            "p3": {"characters": {"data": {"char-p3": {}}}},
+        },
+        history_by_member={
+            "p1": [trials_match(10, 10, False)],            # 1.0 K/D
+            "p2": [trials_match(30, 10, True)],             # 3.0 K/D — best
+            "p3": [],                                       # never played Trials
+        },
+    )
+    tools = _tools(service)
+
+    await tools["scout_players"].ainvoke({"activity_type": "trials"})
+    data = json.loads(await tools["rank_players"].ainvoke({}))
+
+    assert data["ranked_by"] == "Trials of Osiris performance"
+    entries = data["entries"]
+    assert [e["bungie_name"] for e in entries] == ["Bex#0002", "Ace#0001", "Cy#0003"]
+    assert "3.0 K/D" in entries[0]["detail"] and "100% wins" in entries[0]["detail"]
+    assert entries[2]["detail"] == "no Trials record" and entries[2]["rating"] == ""
+
+
+def test_ranking_kind_prefers_specific_modes() -> None:
+    from ghostgpt.scouting import ranking_kind
+
+    assert ranking_kind((5, 84)) == "trials"      # Trials beats its AllPvP parent
+    assert ranking_kind((5, 19)) == "crucible"    # Iron Banner ranks as PvP
+    assert ranking_kind((63,)) == "gambit"
+    assert ranking_kind((4,)) == "raid"
+    assert ranking_kind((82,)) == "dungeon"
+    assert ranking_kind((18, 46)) == "nightfall"
+    assert ranking_kind((2,)) == "experience"     # story mission → overall record
+    assert ranking_kind(()) == "experience"
 
 
 async def test_analyze_player_specific_activity_clears() -> None:

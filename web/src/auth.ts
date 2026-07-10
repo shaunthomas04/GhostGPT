@@ -35,7 +35,7 @@ export function connectBungie(): void {
 /** Master switch for the local-dev bypass. Flip to false to hide the
  * "Local dev — skip auth" button and the mock replies even under `npm run dev`
  * (production builds never include them either way). */
-const DEV_LOGIN_ENABLED = false;
+const DEV_LOGIN_ENABLED = true;
 
 /** True only when the dev bypass is togglable-on AND we're running `vite dev`. */
 export const DEV_LOGIN_AVAILABLE = DEV_LOGIN_ENABLED && import.meta.env.DEV;

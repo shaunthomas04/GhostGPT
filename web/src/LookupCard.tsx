@@ -106,14 +106,15 @@ function AnalysisCard({ d }: { d: PlayerAnalysisResponse }) {
 
 function RankingCard({ d }: { d: PlayerRankingResponse }) {
   return (
-    <Card title="Experience ranking" tag={d.activity_name}>
+    <Card title="Fireteam comparison" tag={d.activity_name}>
+      <p className="lookup-note">Ranked by {d.ranked_by}</p>
       <ol className="ranking">
         {d.entries.map((e) => (
           <li key={e.rank}>
             <span className="rank-num">{e.rank}</span>
             <span className="rank-name">{e.bungie_name}</span>
-            <span className="rank-rating">{e.rating}</span>
-            <span className="rank-clears">{num(e.raid_clears)} raids</span>
+            {e.rating && <span className="rank-rating">{e.rating}</span>}
+            <span className="rank-clears">{e.detail}</span>
           </li>
         ))}
       </ol>

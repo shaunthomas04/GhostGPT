@@ -81,6 +81,10 @@ class ScoutedActivity:
     period: str               # ISO 8601 UTC
     participants: list[Participant] = field(default_factory=list)
     from_fireteam_request: bool = False  # user framed it as "my fireteam"
+    # The activity's DestinyActivityModeTypes from the PGCR (specific + parents,
+    # e.g. Trials = {5, 84}) — what the roster was DOING, used to pick the
+    # dimension rank_players compares on.
+    modes: tuple[int, ...] = ()
 
 
 @dataclass(slots=True)
@@ -256,6 +260,30 @@ class GambitReport:
     blockers_sent: int    # small+medium+large; era-dependent (0 on older accounts)
 
 
+# How rank_players compares a roster, decided by what the roster was DOING
+# (the PGCR's DestinyActivityModeTypes). Order matters: Trials and Gambit PGCRs
+# also carry the AllPvP/parent modes, so the specific kinds come first.
+RANKING_KINDS: tuple[tuple[str, frozenset[int]], ...] = (
+    ("trials", frozenset({84})),        # TrialsOfOsiris
+    ("gambit", frozenset({63})),        # AllPvECompetitive
+    ("crucible", frozenset({5})),       # AllPvP that isn't Trials (quickplay, IB, comp)
+    ("raid", frozenset({4})),
+    ("dungeon", frozenset({82})),
+    ("nightfall", frozenset({16, 46})),  # Nightfall / ScoredNightfall
+)
+
+
+def ranking_kind(modes: tuple[int, ...] | list[int]) -> str:
+    """Which dimension to rank a roster on, from its activity's mode types:
+    "trials" | "gambit" | "crucible" | "raid" | "dungeon" | "nightfall", or
+    "experience" (overall endgame record) when nothing specific matches."""
+    present = set(modes)
+    for kind, wanted in RANKING_KINDS:
+        if present & wanted:
+            return kind
+    return "experience"
+
+
 def resolve_mode(activity_type: str) -> tuple[int, str]:
     """(Bungie mode id, label) for a scouting request. Empty, fireteam phrasing,
     or anything unrecognized → (0, "activity"), meaning "most recent of any kind"."""
@@ -359,6 +387,9 @@ def parse_pgcr(
     activity_name = manifest.activity_name(reference_hash) if reference_hash else mode_label
     if activity_name.startswith("["):  # unresolved hash → fall back to the mode label
         activity_name = mode_label
+    modes = {int(m) for m in details.get("modes") or []}
+    if details.get("mode") is not None:
+        modes.add(int(details["mode"]))
 
     seen: set[str] = set()
     participants: list[Participant] = []
@@ -390,6 +421,7 @@ def parse_pgcr(
         activity_name=activity_name,
         period=pgcr.get("period", ""),
         participants=participants,
+        modes=tuple(sorted(modes)),
     )
 
 

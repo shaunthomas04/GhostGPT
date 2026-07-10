@@ -114,14 +114,20 @@ class ClearEntry(BaseModel):
 
 
 class RankingEntry(BaseModel):
-    """One ranked player in a roster experience ranking."""
+    """One ranked player in a roster comparison. ``detail`` is the ranked-mode
+    stat line the UI shows ("916 raids · 1,268 dungeons", "1.49 K/D · 56% wins");
+    ``rating`` is the mode's tier label when it has one ("" hidden). The numeric
+    fields are populated for experience-based rankings (raid/dungeon/default)
+    and 0/None for mode-specific ones (Trials/Crucible/Gambit/GM)."""
 
     rank: int
     bungie_name: str
-    rating: str
-    raid_clears: int
-    dungeon_clears: int
-    total_activities: int
+    rating: str = ""
+    detail: str = ""
+    raid_clears: int = 0
+    dungeon_clears: int = 0
+    total_activities: int = 0
+    pvp_kd: float | None = None  # None when the player has no PvP record
 
 
 class NightfallScore(BaseModel):
@@ -162,10 +168,13 @@ class PlayerAnalysisResponse(LookupResponse):
 
 
 class PlayerRankingResponse(LookupResponse):
-    """rank_players — the whole roster ranked by endgame experience."""
+    """rank_players — the whole roster compared/ranked on the dimension the
+    roster was playing (``ranked_by``): raiding for a raid roster, Trials skill
+    for a Trials roster, and so on; overall endgame experience otherwise."""
 
     kind: Literal["player_ranking"] = "player_ranking"
     activity_name: str
+    ranked_by: str = "endgame experience"
     entries: list[RankingEntry] = Field(default_factory=list)
 
 
