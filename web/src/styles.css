@@ -549,6 +549,44 @@ button {
   color: var(--accent);
 }
 
+/* ── Weekly report card ─────────────────────────────────────────── */
+.featured-tag {
+  margin-left: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(124, 196, 232, 0.4);
+  padding: 1px 7px;
+  vertical-align: 1px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 60%;
+}
+
+.chip {
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.35);
+  padding: 1px 7px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.chip-warn {
+  color: #e8a07c;
+  border-color: rgba(232, 160, 124, 0.4);
+  background: rgba(232, 160, 124, 0.12);
+}
+
 .roster,
 .ranking {
   list-style: none;

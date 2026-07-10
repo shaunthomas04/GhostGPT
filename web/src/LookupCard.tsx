@@ -12,6 +12,9 @@ import type {
   PvPModeResponse,
   ScoutResponse,
   TrialsResponse,
+  WeeklyActivityInfo,
+  WeeklyModifierInfo,
+  WeeklyResponse,
 } from "./types";
 
 // ── Formatting helpers ────────────────────────────────────────────────────────
@@ -194,11 +197,20 @@ function GambitCard({ d }: { d: GambitResponse }) {
   );
 }
 
+function eraTag(e: ClearEntry): string | null {
+  // Nightfall entries only: how a strike's clears split across eras.
+  if (!e.conquest_clears) return null;
+  if (e.conquest_clears >= e.clears) return "current era";
+  return `${e.clears - e.conquest_clears} legacy · ${e.conquest_clears} current`;
+}
+
 function NightfallCard({ d }: { d: NightfallResponse }) {
   return (
     <Card title={d.bungie_name} tag="Grandmaster">
       <StatGrid>
         <Stat k="GM clears" v={num(d.gm_clears)} />
+        <Stat k="Legacy Nightfalls" v={num(d.legacy_clears)} />
+        <Stat k="Conquests (current)" v={num(d.conquest_clears)} />
       </StatGrid>
       {d.top_entries.length > 0 && (
         <div className="clear-list">
@@ -207,6 +219,7 @@ function NightfallCard({ d }: { d: NightfallResponse }) {
               <span className="clear-name">{e.name}</span>
               <span className="clear-meta">
                 <b>{e.clears}</b> clears
+                {eraTag(e) && <em className="clear-detail">{eraTag(e)}</em>}
               </span>
             </div>
           ))}
@@ -245,6 +258,91 @@ function ActivityCard({ d }: { d: ActivityResponse }) {
   );
 }
 
+// The modifiers worth showing as chips — the week's "burns" (mirrors
+// ghostgpt/weekly.py's highlight terms).
+const HIGHLIGHT_TERMS = [
+  "surge", "threat", "overcharged", "champion", "shielded", "bane",
+  "extinguish", "limited revives", "equipment locked",
+];
+
+function highlightMods(mods: WeeklyModifierInfo[]): WeeklyModifierInfo[] {
+  return mods.filter((m) =>
+    HIGHLIGHT_TERMS.some((t) => m.name.toLowerCase().includes(t)),
+  );
+}
+
+function ModChips({ mods }: { mods: WeeklyModifierInfo[] }) {
+  if (mods.length === 0) return null;
+  return (
+    <span className="chips">
+      {mods.map((m) => (
+        <span
+          key={m.name}
+          className={m.name.toLowerCase().includes("threat") ? "chip chip-warn" : "chip"}
+          title={m.description}
+        >
+          {m.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function WeeklyActivityRow({ a }: { a: WeeklyActivityInfo }) {
+  // Show the highest tier's burns; the tooltip carries each modifier's text.
+  const top = a.tiers.find((t) => t.label === "Master") ?? a.tiers[a.tiers.length - 1];
+  return (
+    <div className="clear-row">
+      <span className="clear-name">
+        {a.name}
+        {a.featured && <span className="featured-tag">Featured</span>}
+      </span>
+      <ModChips mods={top ? highlightMods(top.modifiers) : []} />
+    </div>
+  );
+}
+
+function WeeklySection({ label, activities }: { label: string; activities: WeeklyActivityInfo[] }) {
+  const featured = activities.filter((a) => a.featured);
+  const rest = activities.filter((a) => !a.featured);
+  if (activities.length === 0) return null;
+  return (
+    <div className="clear-list">
+      <div className="scores-label">{label}</div>
+      {featured.map((a) => (
+        <WeeklyActivityRow key={a.name} a={a} />
+      ))}
+      {rest.length > 0 && (
+        <p className="lookup-note">Also up: {rest.map((a) => a.name).join(", ")}</p>
+      )}
+    </div>
+  );
+}
+
+function WeeklyCard({ d }: { d: WeeklyResponse }) {
+  return (
+    <Card title="This Week" tag="Weekly Reset">
+      <WeeklySection label="Raids" activities={d.raids} />
+      <WeeklySection label="Dungeons" activities={d.dungeons} />
+      {d.nightfalls.length > 0 && (
+        <div className="clear-list">
+          <div className="scores-label">Nightfall</div>
+          {d.nightfalls.map((t) => (
+            <div key={t.label} className="clear-row">
+              <span className="clear-name">{t.label}</span>
+              <ModChips mods={highlightMods(t.modifiers)} />
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="lookup-note">
+        Weekly pinnacles were retired in The Edge of Fate — higher Portal difficulty
+        tiers drop higher-tier gear instead.
+      </p>
+    </Card>
+  );
+}
+
 function NoticeCard({ d }: { d: LookupNotice }) {
   return <div className="lookup-notice">{d.summary}</div>;
 }
@@ -275,6 +373,8 @@ export default function LookupCard({ data }: { data: LookupPayload }) {
       return <NightfallCard d={data} />;
     case "activity_report":
       return <ActivityCard d={data} />;
+    case "weekly_report":
+      return <WeeklyCard d={data} />;
     case "notice":
       return <NoticeCard d={data} />;
   }

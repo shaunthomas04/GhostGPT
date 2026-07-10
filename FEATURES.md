@@ -67,11 +67,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
   - [x] `scorer` — rank by stated priorities, then total
   - [x] `optimizer` — `StatOptimizationRequest` (an ordered list of (stat, target)
         goals) → enumerate + rank `BuildResult`s by how close each set gets, in order
-- [~] Live `ArmorPiece` adapter (`armor_adapter.py`) — profile now fetches item stats
+- [x] Live `ArmorPiece` adapter (`armor_adapter.py`) — profile fetches item stats
       (304) + instance energy (300); manifest carries plug `investmentStats`/energy;
-      `base` derived by structurally stripping the socketed stat mod/tuning. **Needs one
-      validation pass against real gear** (`scripts/probe_armor.py`): plug-shape
-      detection + the gear-tier source are the live unknowns.
+      `base` derived by structurally stripping the socketed stat mod, tuning, and
+      artifice plugs. Validated against real gear 2026-07-03 (plug-shape detection,
+      `gearTier` from the instance component, artifice socket detection).
 - [x] LLM tool + NL parsing → `StatOptimizationRequest` — `optimize_stats` tool wired
       into the agent + prompt. Stat optimizer (not a build maker): locks the exotic the
       user is CURRENTLY wearing automatically, re-stats the rest of their armor for the
@@ -81,9 +81,13 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       `build_engine/mods.py`), AND carries the old build's functional mods onto the
       swapped-in pieces (`_carry_over_mods` / `functional_mods_in_sockets`) — verified
       against live gear; the AdvancedWriteActions gate turned out NOT to apply. Socket
-      writes are slow, so inserts use a long timeout and verify-by-re-read. TODO: Tier-5
-      tuning; feed per-piece reserved energy through so over-energy inserts are avoided.
-- [ ] Apply Tier-5 tuning in the allocator (modelled on `ArmorPiece`, not yet used)
+      writes are slow, so inserts use a long timeout and verify-by-re-read. Per-piece
+      reserved energy (carried mods) feeds through `ArmorPiece.reserved_energy`
+      (`_reserve_carried_mod_energy`) so over-energy inserts are avoided.
+- [x] Tier-5 tuning in the allocator — DONE 2026-07-03 (`allocate_tuning`, called by
+      the optimizer; data-driven per piece from the tuning socket's reusable plugs;
+      total-capped-progress ranking with priority order as tie-break, live-verified
+      regression fixed 2026-07-04). See CLAUDE.md "Stat Optimizer — COMPLETE".
 - [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
 - [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
 - [ ] LLM explanation layer for ranked results
@@ -192,7 +196,9 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] PostgreSQL (audit trail)
 - [ ] Redis (session / cache)
 - [ ] FastAPI backend
-- [ ] React + TypeScript frontend
+- [~] React + TypeScript frontend — `web/` (Vite + React + three.js): Ghost scene,
+      chat dialog, and a lookup card per payload kind (scouting reports, weekly
+      report). Still to come: inventory/build panels (see README "Web UI vision").
 - [ ] Docker / Docker Compose
 
 ---

@@ -49,6 +49,8 @@ export interface ClearEntry {
   fastest_seconds: number | null;
   fastest_display: string | null;
   full_clear: FullClearStatus;
+  /** Current-era (GM/Ultimate Conquest) portion of `clears` — nightfall entries only. */
+  conquest_clears: number;
 }
 
 export interface RankingEntry {
@@ -172,6 +174,10 @@ export interface NightfallResponse extends LookupBase {
   kind: "nightfall_report";
   bungie_name: string;
   gm_clears: number;
+  /** Pre–Edge of Fate GM Nightfall portion of gm_clears. */
+  legacy_clears: number;
+  /** Current-era GM & Ultimate Conquest portion of gm_clears. */
+  conquest_clears: number;
   top_entries: ClearEntry[];
   best_scores: NightfallScore[];
 }
@@ -185,6 +191,31 @@ export interface ActivityResponse extends LookupBase {
   fastest_seconds: number | null;
   fastest_display: string | null;
   full_clear: FullClearStatus;
+}
+
+export interface WeeklyModifierInfo {
+  name: string;
+  description: string;
+}
+
+export interface WeeklyTierInfo {
+  label: string; // "Standard", "Master", "Expert", "Grandmaster", ...
+  modifiers: WeeklyModifierInfo[];
+}
+
+export interface WeeklyActivityInfo {
+  name: string;
+  kind: "raid" | "dungeon";
+  /** This week's rotator — its weekly challenge objective is active. */
+  featured: boolean;
+  tiers: WeeklyTierInfo[];
+}
+
+export interface WeeklyResponse extends LookupBase {
+  kind: "weekly_report";
+  raids: WeeklyActivityInfo[];
+  dungeons: WeeklyActivityInfo[];
+  nightfalls: WeeklyTierInfo[];
 }
 
 export interface LookupNotice extends LookupBase {
@@ -205,6 +236,7 @@ export type LookupPayload =
   | GambitResponse
   | NightfallResponse
   | ActivityResponse
+  | WeeklyResponse
   | LookupNotice;
 
 export type LookupKind = LookupPayload["kind"];
