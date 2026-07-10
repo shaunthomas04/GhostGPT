@@ -38,6 +38,7 @@ ACTIVITY_LOOKUP_TOOLS: frozenset[str] = frozenset({
     "gambit_report",
     "nightfall_report",
     "activity_report",
+    "weekly_report",
 })
 
 
@@ -266,6 +267,44 @@ class NightfallResponse(LookupResponse):
     conquest_clears: int = 0  # current-era GM & Ultimate Conquest portion
     top_entries: list[ClearEntry] = Field(default_factory=list)
     best_scores: list[NightfallScore] = Field(default_factory=list)
+
+
+class WeeklyModifierInfo(BaseModel):
+    """One live modifier on a weekly activity ("Arc Surge", "25% bonus...")."""
+
+    name: str
+    description: str = ""
+
+
+class WeeklyTierInfo(BaseModel):
+    """One difficulty of a weekly activity and its modifiers."""
+
+    label: str  # "Standard", "Master", "Expert", "Grandmaster", ...
+    modifiers: list[WeeklyModifierInfo] = Field(default_factory=list)
+
+
+class WeeklyActivityInfo(BaseModel):
+    """One raid/dungeon as it stands this week. ``featured`` = it's this week's
+    rotator: a version of it carries the weekly challenge objective. (Master
+    availability alone is NOT the signal — non-featured rotators can have Master
+    up too.)"""
+
+    name: str
+    kind: Literal["raid", "dungeon"]
+    featured: bool = False
+    tiers: list[WeeklyTierInfo] = Field(default_factory=list)
+
+
+class WeeklyResponse(LookupResponse):
+    """weekly_report — this week's content: featured raids/dungeons and the
+    Nightfall tiers with their live modifiers (Surges/Threats/Champions/Banes).
+    No pinnacle list: The Edge of Fate retired weekly pinnacle rewards (gear
+    tiers come from Portal difficulty), and the summary says so."""
+
+    kind: Literal["weekly_report"] = "weekly_report"
+    raids: list[WeeklyActivityInfo] = Field(default_factory=list)
+    dungeons: list[WeeklyActivityInfo] = Field(default_factory=list)
+    nightfalls: list[WeeklyTierInfo] = Field(default_factory=list)
 
 
 class ActivityResponse(LookupResponse):

@@ -784,6 +784,8 @@ async def test_raid_report_tool_counts_completions_as_clears() -> None:
     assert "Vault of Glass: 4 clears" in result
     assert "King's Fall: 1 clears" in result
     assert "no full clear" in result
+    # The standing caveat: a completion isn't proof of a start-to-finish run.
+    assert "doesn't mean the player ran the whole activity" in result
 
 
 async def test_raid_report_verifies_fastest_full_clear_via_pgcr() -> None:
@@ -826,7 +828,7 @@ async def test_raid_report_verifies_fastest_full_clear_via_pgcr() -> None:
 
     # Fastest is the 22:00 full clear, NOT the 7:00 checkpoint.
     assert "Vault of Glass: 2 clears — fastest full clear 22:00" in result
-    assert "King's Fall: 1 clears — no full clear (checkpoint completions only)" in result
+    assert "King's Fall: 1 clears — no full clear verified (their fastest completions were checkpoint runs)" in result
 
 
 async def test_dungeon_report_mirrors_raid_report() -> None:
@@ -869,7 +871,7 @@ async def test_dungeon_report_mirrors_raid_report() -> None:
 
     assert "Dungeon Report" in result
     assert "Ghosts of the Deep: 2 clears — fastest full clear 19:30" in result
-    assert "Prophecy: 1 clears — no full clear (checkpoint completions only)" in result
+    assert "Prophecy: 1 clears — no full clear verified (their fastest completions were checkpoint runs)" in result
 
 
 async def test_trials_report_tool() -> None:
@@ -1256,6 +1258,8 @@ async def test_activity_report_auto_detects_dungeon_and_flags_checkpoints() -> N
     assert "Prophecy (dungeon)" in result
     assert "Clears (final-encounter completions): 2" in result
     assert "Fastest full clear: none" in result
+    # The standing caveat: a completion isn't proof of a start-to-finish run.
+    assert "doesn't mean the player ran the whole activity" in result
 
 
 async def test_report_auto_scouts_and_fuzzy_matches_teammate_name() -> None:
@@ -1288,6 +1292,34 @@ async def test_report_auto_scouts_and_fuzzy_matches_teammate_name() -> None:
     assert "OniiSean#5644" in result
     assert "Vault of Glass (raid)" in result
     assert "Clears (final-encounter completions): 4" in result
+
+
+def test_resolve_participant_normalizes_handle_separators() -> None:
+    # Users type spaces where a handle has underscores/hyphens: "big ragga" must
+    # find "big_ragga_the_opp_stoppa#7148"; short queries stay strict.
+    from ghostgpt.scouting import Participant, ScoutedActivity
+    from ghostgpt.tools import _resolve_participant
+
+    def player(name: str, membership_id: str) -> Participant:
+        return Participant(
+            bungie_name=name, membership_id=membership_id, membership_type=3,
+            character_id="c", character_class="", kills=0, deaths=0, assists=0,
+            completed=True,
+        )
+
+    roster = ScoutedActivity(
+        activity_id="a1", mode_label="Raid", activity_name="VoG", period="",
+        participants=[
+            player("big_ragga_the_opp_stoppa#7148", "p1"),
+            player("OniiSean-_-#5644", "p2"),
+        ],
+    )
+
+    match = _resolve_participant(roster, "big ragga")
+    assert match is not None and match.membership_id == "p1"
+    match = _resolve_participant(roster, "sean")
+    assert match is not None and match.membership_id == "p2"
+    assert _resolve_participant(roster, "xq") is None  # too short for substring tier
 
 
 async def test_activity_report_resolves_alias_vog() -> None:

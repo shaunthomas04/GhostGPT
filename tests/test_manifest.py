@@ -64,6 +64,20 @@ def test_untagged_known_dungeon_is_detected() -> None:
     }
 
 
+def test_untagged_known_raid_is_detected() -> None:
+    # Same manifest gap for raids: The Desert Perpetual (Edge of Fate) ships with no
+    # raid mode tag on ANY version. The curated supplement classes it as a raid, and
+    # the trailing "(Epic)" parenthetical folds into the same family.
+    raw = {
+        "9100": ["The Desert Perpetual: Standard", 0, 0],
+        "9101": ["The Desert Perpetual: Contest", 0, 0],
+        "9102": ["The Desert Perpetual (Epic): Standard", 0, 0],
+    }
+    _, raids, dungeons, _ = _group_activities(raw)
+    assert dungeons == {}
+    assert raids == {"The Desert Perpetual": {9100, 9101, 9102}}
+
+
 def test_non_raid_non_dungeon_activities_are_ignored() -> None:
     raw = {
         "20": ["The Inverted Spire", 0, 0],   # a strike
