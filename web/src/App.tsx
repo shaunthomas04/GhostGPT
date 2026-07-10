@@ -1,8 +1,8 @@
 import { Suspense, lazy, useRef, useState } from "react";
-import { AgentError, AuthExpiredError, sendMessage } from "./api";
-import { clearAuth, connectBungie, getAuth } from "./auth";
+import { AgentError, AuthExpiredError, TimeoutError, pollResult, sendMessage } from "./api";
+import { DEV_LOGIN_AVAILABLE, clearAuth, connectBungie, enterDevMode, getAuth, isDevAuth } from "./auth";
 import DialogPanel from "./DialogPanel";
-import type { BungieAuth, ChatMessage } from "./types";
+import type { BungieAuth, ChatMessage, ChatResponse } from "./types";
 
 // three.js dominates the bundle — load the scene as its own chunk so the HUD
 // paints immediately and the tableau fades in when ready.
@@ -23,6 +23,9 @@ const SUGGESTIONS = [
   "Optimize my stats for 100 health",
 ];
 
+// Local-dev gallery starters — each previews a different card kind (devMock.ts).
+const SUGGESTIONS_DEV = ["weekly", "raid", "nightfall", "multi"];
+
 export default function App() {
   const [auth, setAuth] = useState<BungieAuth | null>(() => getAuth());
   const [notice, setNotice] = useState("");
@@ -38,6 +41,51 @@ export default function App() {
     setNotice(reason);
   }
 
+  function ghostMessage(res: ChatResponse): ChatMessage {
+    const lookups = res.lookups && res.lookups.length > 0 ? res.lookups : undefined;
+    return {
+      id: crypto.randomUUID(),
+      role: "ghost",
+      // For a lookup turn the card(s) carry the data and `reply` is Ghost's
+      // natural-language take shown beneath them; for a plain turn it's the answer.
+      text: res.reply,
+      tools: res.tool_calls,
+      lookups,
+    };
+  }
+
+  /** The request outlived the ~60s Hosting proxy, but the backend keeps working
+   * (up to 5 min) and checkpoints the finished turn — poll it out instead of
+   * showing an error. Replaces the placeholder message in place. */
+  async function recoverTimedOutTurn(trimmed: string, placeholderId: string) {
+    const POLL_EVERY_MS = 6_000;
+    const MAX_POLLS = 45; // ~4.5 min — past the function's own 5-minute ceiling
+
+    for (let i = 0; i < MAX_POLLS; i++) {
+      await new Promise((r) => setTimeout(r, POLL_EVERY_MS));
+      const outcome = await pollResult(trimmed, thread.current);
+      if (outcome.status === "done") {
+        setMessages((m) => m.map((msg) => (msg.id === placeholderId ? ghostMessage(outcome) : msg)));
+        return;
+      }
+      // "pending" → keep waiting. "unknown" → this poll may have hit a different
+      // server instance; keep trying, a later poll can land on the right one.
+    }
+    setMessages((m) =>
+      m.map((msg) =>
+        msg.id === placeholderId
+          ? {
+              id: placeholderId,
+              role: "ghost" as const,
+              text: "That one really took too long, and I couldn't recover the result. Try again, or break it into smaller steps.",
+              error: true,
+              retry: trimmed,
+            }
+          : msg,
+      ),
+    );
+  }
+
   async function send(text: string) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
@@ -48,22 +96,23 @@ export default function App() {
 
     try {
       const res = await sendMessage(trimmed, thread.current);
-      const lookups = res.lookups && res.lookups.length > 0 ? res.lookups : undefined;
-      setMessages((m) => [
-        ...m,
-        {
-          id: crypto.randomUUID(),
-          role: "ghost",
-          // For a lookup turn the card(s) carry the data and `reply` is Ghost's
-          // natural-language take shown beneath them; for a plain turn it's the answer.
-          text: res.reply,
-          tools: res.tool_calls,
-          lookups,
-        },
-      ]);
+      setMessages((m) => [...m, ghostMessage(res)]);
     } catch (err) {
       if (err instanceof AuthExpiredError) {
         disconnect(err.message);
+        return;
+      }
+      if (err instanceof TimeoutError) {
+        const placeholderId = crypto.randomUUID();
+        setMessages((m) => [
+          ...m,
+          {
+            id: placeholderId,
+            role: "ghost",
+            text: "Still working on that one — heavy requests can take a couple of minutes. Hold tight, Guardian…",
+          },
+        ]);
+        await recoverTimedOutTurn(trimmed, placeholderId);
         return;
       }
       const text2 =
@@ -97,6 +146,11 @@ export default function App() {
             <ConnectGlyph />
             Connect with Bungie
           </button>
+          {DEV_LOGIN_AVAILABLE && (
+            <button className="option dev" onClick={() => setAuth(enterDevMode())}>
+              Local dev — skip auth
+            </button>
+          )}
           <span className="fineprint">Read-only until you ask me to move something.</span>
         </div>
       </div>
@@ -129,7 +183,7 @@ export default function App() {
         messages={messages}
         busy={busy}
         input={input}
-        suggestions={SUGGESTIONS}
+        suggestions={isDevAuth(auth) ? SUGGESTIONS_DEV : SUGGESTIONS}
         onInput={setInput}
         onSend={send}
       />
