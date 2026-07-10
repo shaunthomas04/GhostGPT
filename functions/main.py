@@ -103,6 +103,27 @@ async def _get_manifest() -> ManifestService:
     return _manifest
 
 
+def _shape_result(messages: list[Any]) -> dict[str, Any]:
+    """Turn a turn's message list into the JSON the frontend renders."""
+    reply = ""
+    tool_calls: list[str] = []
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            if msg.tool_calls:
+                tool_calls.extend(tc["name"] for tc in msg.tool_calls)
+            if msg.content:
+                reply = str(msg.content)
+
+    # Activity-lookup turns carry structured payload(s) the UI renders as cards,
+    # alongside the assistant's natural-language take. When a lookup ran the card is
+    # the primary answer, so an empty narration is fine — don't force "(no response)".
+    lookups = lookup_payloads(messages)
+    if not reply:
+        reply = "" if lookups else "(no response)"
+
+    return {"reply": reply, "tool_calls": tool_calls, "lookups": lookups}
+
+
 async def _run_turn(
     message: str,
     thread_id: str,
@@ -128,23 +149,37 @@ async def _run_turn(
             {"messages": [HumanMessage(content=message)]}, config
         )
 
-    reply = ""
-    tool_calls: list[str] = []
-    for msg in result["messages"]:
-        if isinstance(msg, AIMessage):
-            if msg.tool_calls:
-                tool_calls.extend(tc["name"] for tc in msg.tool_calls)
-            if msg.content:
-                reply = str(msg.content)
+    return _shape_result(result["messages"])
 
-    # Activity-lookup turns carry structured payload(s) the UI renders as cards,
-    # alongside the assistant's natural-language take. When a lookup ran the card is
-    # the primary answer, so an empty narration is fine — don't force "(no response)".
-    lookups = lookup_payloads(result["messages"])
-    if not reply:
-        reply = "" if lookups else "(no response)"
 
-    return {"reply": reply, "tool_calls": tool_calls, "lookups": lookups}
+def _poll_snapshot(thread_id: str, message: str) -> dict[str, Any]:
+    """The state of a thread's LATEST turn without running anything, for result
+    recovery after a Hosting proxy timeout: Hosting cuts the response at ~60s,
+    but the function keeps running (timeout_sec=300) and checkpoints the finished
+    turn — so the frontend polls this until the answer is ready.
+
+    Returns status "done" (+ the shaped reply), "pending" (turn still running),
+    or "unknown" (this instance has no memory of the thread — cold start or a
+    different instance; MemorySaver is per-instance, see module docstring)."""
+    checkpoint = _checkpointer.get({"configurable": {"thread_id": thread_id}})
+    if checkpoint is None:
+        return {"status": "unknown"}
+    messages = (checkpoint.get("channel_values") or {}).get("messages") or []
+    human_indices = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    if not human_indices:
+        return {"status": "unknown"}
+    last_human = human_indices[-1]
+    # Only report the turn the caller is waiting on — if the latest checkpointed
+    # human message isn't theirs, their turn hasn't been checkpointed yet.
+    if str(messages[last_human].content) != message:
+        return {"status": "pending"}
+    turn = messages[last_human:]
+    last = turn[-1]
+    # A finished turn ends with an assistant message that requests no tools
+    # (either the final answer, or the narration that follows a lookup).
+    if isinstance(last, AIMessage) and not getattr(last, "tool_calls", None):
+        return {"status": "done", **_shape_result(turn)}
+    return {"status": "pending"}
 
 
 @https_fn.on_request(
@@ -168,6 +203,22 @@ def chat(req: https_fn.Request) -> https_fn.Response:
 
     body = req.get_json(silent=True) or {}
     message = body.get("message")
+
+    # Result recovery: `{"poll": true, "message", "thread_id"}` reads the thread's
+    # checkpointed state instead of running a turn — used by the frontend after the
+    # Hosting proxy cut a long-running response. Needs no Bungie tokens (no API
+    # calls happen) and must hit the SAME function so it can see this instance's
+    # in-process MemorySaver.
+    if body.get("poll"):
+        thread = body.get("thread_id")
+        if not message or not thread:
+            return _error("poll requires message and thread_id.", "bad_request", 400)
+        return https_fn.Response(
+            json.dumps(_poll_snapshot(str(thread), str(message))),
+            status=200,
+            mimetype="application/json",
+        )
+
     access_token = body.get("access_token")
     membership_type = body.get("membership_type")
     membership_id = body.get("membership_id")
