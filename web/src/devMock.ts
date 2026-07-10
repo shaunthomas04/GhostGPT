@@ -49,17 +49,33 @@ const SAMPLES: Record<string, LookupPayload> = {
     activity_clears: 87,
   },
 
-  // ── rank_players ── whole-roster ranking card
+  // ── rank_players ── mode-aware comparison card (raid roster → raiding)
   ranking: {
     kind: "player_ranking",
     ok: true,
     summary: "",
     activity_name: "Vault of Glass: Master",
+    ranked_by: "raiding experience",
     entries: [
-      { rank: 1, bungie_name: "DSilvert#9833", rating: "Expert", raid_clears: 916, dungeon_clears: 1268, total_activities: 34124 },
-      { rank: 2, bungie_name: "Baconz#1631", rating: "Expert", raid_clears: 406, dungeon_clears: 220, total_activities: 12780 },
-      { rank: 3, bungie_name: "big_ragga#7148", rating: "Expert", raid_clears: 185, dungeon_clears: 231, total_activities: 9021 },
-      { rank: 4, bungie_name: "OniiSean#5644", rating: "Experienced", raid_clears: 23, dungeon_clears: 41, total_activities: 4110 },
+      { rank: 1, bungie_name: "DSilvert#9833", rating: "Expert", detail: "916 raids · 1,268 dungeons · 34,124 activities · PvP K/D 1.64", raid_clears: 916, dungeon_clears: 1268, total_activities: 34124, pvp_kd: 1.64 },
+      { rank: 2, bungie_name: "Baconz#1631", rating: "Expert", detail: "406 raids · 220 dungeons · 12,780 activities · PvP K/D 1.02", raid_clears: 406, dungeon_clears: 220, total_activities: 12780, pvp_kd: 1.02 },
+      { rank: 3, bungie_name: "big_ragga#7148", rating: "Expert", detail: "185 raids · 231 dungeons · 9,021 activities · PvP K/D 0.78", raid_clears: 185, dungeon_clears: 231, total_activities: 9021, pvp_kd: 0.78 },
+      { rank: 4, bungie_name: "OniiSean#5644", rating: "Experienced", detail: "23 raids · 41 dungeons · 4,110 activities", raid_clears: 23, dungeon_clears: 41, total_activities: 4110, pvp_kd: null },
+    ],
+  },
+
+  // ── rank_players, Trials roster ── same card ranked by Trials skill
+  ranktrials: {
+    kind: "player_ranking",
+    ok: true,
+    summary: "",
+    activity_name: "The Dead Cliffs",
+    ranked_by: "Trials of Osiris performance",
+    entries: [
+      { rank: 1, bungie_name: "Rei#9499", rating: "Above average", detail: "1.49 K/D · 56% wins · 412 matches", raid_clears: 0, dungeon_clears: 0, total_activities: 0, pvp_kd: null },
+      { rank: 2, bungie_name: "DSilvert#9833", rating: "Average", detail: "1.02 K/D · 49% wins · 233 matches", raid_clears: 0, dungeon_clears: 0, total_activities: 0, pvp_kd: null },
+      { rank: 3, bungie_name: "big_ragga#7148", rating: "Below average", detail: "0.49 K/D · 20% wins · 134 matches", raid_clears: 0, dungeon_clears: 0, total_activities: 0, pvp_kd: null },
+      { rank: 4, bungie_name: "OniiSean#5644", rating: "", detail: "no Trials record", raid_clears: 0, dungeon_clears: 0, total_activities: 0, pvp_kd: null },
     ],
   },
 
@@ -336,6 +352,7 @@ const ROUTES: [RegExp, string][] = [
   [/activity|single|one raid/i, "activity"],
   [/dungeon/i, "dungeon"],
   [/raid/i, "raid"],
+  [/rank ?trials/i, "ranktrials"],
   [/trials/i, "trials"],
   [/comp|ranked/i, "comp"],
   [/banner|\bib\b/i, "banner"],
@@ -349,7 +366,7 @@ const ROUTES: [RegExp, string][] = [
 
 const KEYWORDS =
   '"weekly", "raid", "dungeon", "activity", "checkpoint", "nightfall", "trials", ' +
-  '"crucible", "comp", "banner", "gambit", "scout", "analysis", "rank", "notice", ' +
+  '"crucible", "comp", "banner", "gambit", "scout", "analysis", "rank", "rank trials", "notice", ' +
   '"multi" (several cards at once), "error"';
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));

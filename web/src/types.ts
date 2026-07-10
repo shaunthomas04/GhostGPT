@@ -56,10 +56,14 @@ export interface ClearEntry {
 export interface RankingEntry {
   rank: number;
   bungie_name: string;
+  /** Tier label when the ranked mode has one ("" hidden). */
   rating: string;
+  /** Ranked-mode stat line ("916 raids · 1,268 dungeons", "1.49 K/D · 56% wins"). */
+  detail: string;
   raid_clears: number;
   dungeon_clears: number;
   total_activities: number;
+  pvp_kd: number | null;
 }
 
 export interface NightfallScore {
@@ -97,6 +101,9 @@ export interface PlayerAnalysisResponse extends LookupBase {
 export interface PlayerRankingResponse extends LookupBase {
   kind: "player_ranking";
   activity_name: string;
+  /** The dimension the roster is ranked on — what they were playing
+   * ("raiding experience", "Trials of Osiris performance", ...). */
+  ranked_by: string;
   entries: RankingEntry[];
 }
 
