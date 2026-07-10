@@ -187,11 +187,11 @@ function GambitCard({ d }: { d: GambitResponse }) {
     <Card title={d.bungie_name} tag="Gambit">
       <StatGrid>
         <Stat k="Invasion kills" v={num(d.invasion_kills)} />
-        <Stat k="Mob kills" v={num(d.mob_kills)} />
+        <Stat k="Kills" v={num(d.mob_kills)} />
         <Stat k="Motes banked" v={num(d.motes_deposited)} />
         <Stat k="Motes denied" v={num(d.motes_denied)} />
-        <Stat k="Primeval dmg" v={num(d.primeval_damage)} />
         <Stat k="Win rate" v={pct(d.win_rate)} />
+        <Stat k="Matches" v={num(d.matches)} />
       </StatGrid>
     </Card>
   );

@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import Backdrop, { REDUCED_MOTION, SUN_DIRECTION } from "./Backdrop";
 import GhostDrone, { type GhostMode } from "./GhostDrone";
@@ -18,11 +18,25 @@ interface Props {
 
 function CameraRig() {
   const { camera } = useThree();
-  useFrame((state) => {
+  // Track the pointer at the WINDOW level, not via r3f's state.pointer: that one
+  // only updates from events on the canvas element, so the parallax froze
+  // whenever the mouse was over the dialog panel or any HUD overlay. Same
+  // normalized convention as r3f (-1..1, +y = top of screen).
+  const pointer = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      pointer.current.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.current.y = -((e.clientY / window.innerHeight) * 2 - 1);
+    };
+    window.addEventListener("pointermove", onMove);
+    return () => window.removeEventListener("pointermove", onMove);
+  }, []);
+  useFrame(() => {
     if (REDUCED_MOTION) return;
-    // Subtle first-person parallax toward the pointer.
-    const targetY = -state.pointer.x * 0.045;
-    const targetX = state.pointer.y * 0.03;
+    // Subtle first-person parallax toward the pointer (amplitudes kept small —
+    // full-screen tracking with the old values read as too much camera).
+    const targetY = -pointer.current.x * 0.022;
+    const targetX = pointer.current.y * 0.015;
     camera.rotation.y += (targetY - camera.rotation.y) * 0.06;
     camera.rotation.x += (targetX - camera.rotation.x) * 0.06;
   });

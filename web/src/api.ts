@@ -1,4 +1,4 @@
-import { getAuth } from "./auth";
+import { getAuth, isDevAuth } from "./auth";
 import type { ChatResponse } from "./types";
 
 // Thrown when the Bungie session is gone — the UI bounces back to the connect
@@ -23,6 +23,12 @@ interface ErrorBody {
 export async function sendMessage(message: string, threadId: string): Promise<ChatResponse> {
   const auth = getAuth();
   if (!auth) throw new AuthExpiredError("Not connected to Bungie.");
+
+  // Local dev (vite dev only): answer from canned samples — no backend, no auth.
+  if (isDevAuth(auth)) {
+    const { devReply } = await import("./devMock");
+    return devReply(message);
+  }
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);

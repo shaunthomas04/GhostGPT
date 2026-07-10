@@ -202,16 +202,14 @@ button {
   right: 0;
   bottom: 0;
   z-index: 3;
-  width: clamp(420px, 34vw, 640px);
+  width: clamp(460px, 38vw, 720px);
   display: flex;
   flex-direction: column;
-  background: linear-gradient(
-    270deg,
-    rgba(7, 10, 15, 0.88) 0%,
-    rgba(7, 10, 15, 0.82) 85%,
-    rgba(7, 10, 15, 0) 100%
-  );
-  backdrop-filter: blur(6px);
+  /* One uniform glassy slab with a hard edge, like the game's NPC dialog panel
+     (screenshots/dialog.png) — same shade across the whole panel, no fade-out;
+     the scene reads through faintly via the blur. */
+  background: rgba(7, 10, 15, 0.68);
+  backdrop-filter: blur(10px);
   padding: clamp(28px, 6vh, 64px) clamp(22px, 3vw, 44px) 20px clamp(30px, 3.5vw, 52px);
 }
 
@@ -340,6 +338,23 @@ button {
   border-color: var(--accent);
 }
 
+/* Local-dev bypass — only rendered under `vite dev`; styled as clearly
+   secondary so it never reads as the real entrance. */
+.gate .option.dev {
+  border: 1px dashed var(--line);
+  padding: 8px 20px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.gate .option.dev:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .retry {
   align-self: flex-start;
   background: none;
@@ -424,10 +439,19 @@ button {
   cursor: default;
 }
 
-/* ── Activity-lookup cards (HUD panels) ───────────────────────── */
+/* ── Activity-lookup cards ──────────────────────────────────────
+   Styled after the game's legendary item tooltip (screenshots/ui.jpeg):
+   a rich purple header band, near-black glassy body, lavender accents,
+   and gold for warning/enhanced markers. Scoped to the cards — the rest
+   of the HUD keeps the blue accent. */
 .lookup {
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid var(--line);
+  --leg-purple: #532f66;
+  --leg-purple-hi: #64407b;
+  --leg-lavender: #cdb9e6;
+  --leg-soft: rgba(130, 90, 170, 0.24);
+  --leg-gold: #e8c87c;
+  background: rgba(14, 12, 17, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   overflow: hidden;
 }
 
@@ -436,20 +460,23 @@ button {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 15px 9px;
-  border-bottom: 1px solid var(--line);
+  padding: 11px 15px 10px;
+  background: linear-gradient(180deg, var(--leg-purple-hi) 0%, var(--leg-purple) 100%);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.45);
 }
 
 .lookup-title {
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #fff;
   word-break: break-word;
 }
 
 .lookup-tag {
   flex: none;
   font-size: 11px;
-  color: var(--accent);
+  color: var(--leg-lavender);
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
@@ -469,9 +496,9 @@ button {
 
 .badge {
   align-self: flex-start;
-  background: var(--accent-soft);
-  border: 1px solid rgba(124, 196, 232, 0.4);
-  color: var(--accent);
+  background: var(--leg-soft);
+  border: 1px solid rgba(160, 120, 200, 0.45);
+  color: var(--leg-lavender);
   padding: 3px 12px;
   font-size: 12px;
   font-weight: 600;
@@ -486,8 +513,8 @@ button {
 }
 
 .stat {
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   padding: 9px 11px;
 }
 
@@ -546,7 +573,7 @@ button {
 .clear-detail {
   margin-left: 8px;
   font-style: normal;
-  color: var(--accent);
+  color: var(--leg-lavender);
 }
 
 /* ── Weekly report card ─────────────────────────────────────────── */
@@ -556,9 +583,9 @@ button {
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid rgba(124, 196, 232, 0.4);
+  color: var(--leg-lavender);
+  background: var(--leg-soft);
+  border: 1px solid rgba(160, 120, 200, 0.45);
   padding: 1px 7px;
   vertical-align: 1px;
 }
@@ -582,9 +609,10 @@ button {
 }
 
 .chip-warn {
-  color: #e8a07c;
-  border-color: rgba(232, 160, 124, 0.4);
-  background: rgba(232, 160, 124, 0.12);
+  /* the tooltip's enhanced-perk gold — used for threats/warnings */
+  color: var(--leg-gold);
+  border-color: rgba(232, 200, 124, 0.4);
+  background: rgba(232, 200, 124, 0.1);
 }
 
 .roster,
@@ -633,7 +661,7 @@ button {
 }
 
 .rank-num {
-  color: var(--accent);
+  color: var(--leg-lavender);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }

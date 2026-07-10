@@ -1,6 +1,6 @@
 import { Suspense, lazy, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, TimeoutError, pollResult, sendMessage } from "./api";
-import { clearAuth, connectBungie, getAuth } from "./auth";
+import { DEV_LOGIN_AVAILABLE, clearAuth, connectBungie, enterDevMode, getAuth, isDevAuth } from "./auth";
 import DialogPanel from "./DialogPanel";
 import type { BungieAuth, ChatMessage, ChatResponse } from "./types";
 
@@ -22,6 +22,9 @@ const SUGGESTIONS = [
   "Move Gjallarhorn to my Titan",
   "Optimize my stats for 100 health",
 ];
+
+// Local-dev gallery starters — each previews a different card kind (devMock.ts).
+const SUGGESTIONS_DEV = ["weekly", "raid", "nightfall", "multi"];
 
 export default function App() {
   const [auth, setAuth] = useState<BungieAuth | null>(() => getAuth());
@@ -143,6 +146,11 @@ export default function App() {
             <ConnectGlyph />
             Connect with Bungie
           </button>
+          {DEV_LOGIN_AVAILABLE && (
+            <button className="option dev" onClick={() => setAuth(enterDevMode())}>
+              Local dev — skip auth
+            </button>
+          )}
           <span className="fineprint">Read-only until you ask me to move something.</span>
         </div>
       </div>
@@ -175,7 +183,7 @@ export default function App() {
         messages={messages}
         busy={busy}
         input={input}
-        suggestions={SUGGESTIONS}
+        suggestions={isDevAuth(auth) ? SUGGESTIONS_DEV : SUGGESTIONS}
         onInput={setInput}
         onSend={send}
       />
