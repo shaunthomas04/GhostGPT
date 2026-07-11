@@ -41,7 +41,7 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       matching; vault-/character-full handled
 - [x] Equip a SET (`BungieService.equip_items` → Bungie `EquipItems`, batched,
       throttle-aware, audit-logged) — used by the stat optimizer to equip its result
-- [~] Audit logging of all write actions (JSONL now; PostgreSQL later)
+- [x] Audit logging of all write actions (JSONL — the permanent design; no DB)
 - [x] Surface planned multi-transfer actions to the user before executing
       (reports what moved after acting)
 - [x] Current-guardian awareness — actions default to the character you're
@@ -88,10 +88,11 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
       the optimizer; data-driven per piece from the tuning socket's reusable plugs;
       total-capped-progress ranking with priority order as tie-break, live-verified
       regression fixed 2026-07-04). See CLAUDE.md "Stat Optimizer — COMPLETE".
-- [ ] `BuildRequest` schema (full build-from-scratch, beyond re-stat)
-- [ ] LLM strategy layer (subclass, aspects, fragments, weapon archetypes)
-- [ ] LLM explanation layer for ranked results
-- [ ] End-to-end: natural language prompt → full equipment automation
+- [ ] Full build generation + fashion generation — EXTERNAL: models trained in a
+      separate repo, brought over here when complete (owner decision 2026-07-11).
+      This repo's part is the integration surface only: the deterministic engine,
+      the `BuildRequest` contract, and tools consuming the models' output. Do not
+      build an in-repo LLM strategy layer.
 
 ## Player Scouting (read-only)
 - [x] Scout roster from most recent activity — `scout_players` (optionally by
@@ -234,15 +235,19 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [~] React + TypeScript frontend — `web/` (Vite + React + three.js): Ghost scene,
       chat dialog, and a lookup card per payload kind (scouting reports, weekly
       report). Still to come: inventory/build panels (see README "Web UI vision").
-- [ ] Durable checkpointer (Postgres/Redis/other) — the ONE piece needed before
-      multi-worker/multi-instance: conversation memory + poll recovery are
-      in-process today. Deferred until scaling matters.
-- [ ] PostgreSQL (audit trail, analytics) — DEFERRED (decision 2026-07-10): the
-      JSONL audit log is sufficient at single-user scale; revisit when GhostGPT
-      serves multiple users and audit/analytics need queries.
-- [ ] Redis (cross-request report cache) — DEFERRED (decision 2026-07-10): the
-      only near-term want is web-session report caching, which an in-process TTL
-      cache can cover; revisit alongside the durable checkpointer.
+> **No databases** (owner decision 2026-07-11): persistence is files + in-process
+> state, permanently. The single-worker constraint that comes with in-process
+> conversation memory is accepted.
+
+- [x] Per-thread session cache (2026-07-11) — `agent_service.restore_session`/
+      `save_session`: the scouted roster + per-player report caches survive
+      across HTTP turns (keyed by thread_id, 30-min TTL, LRU cap 200), so
+      follow-ups like "rank them" stay on the SAME roster instead of
+      re-scouting. In-process by design.
+- [x] Server API key (2026-07-11) — set `SERVER_API_KEY` and POST /api/chat
+      (poll included) requires a matching `X-GhostGPT-Key` header; for publicly
+      reachable instances, since every turn spends the operator's OpenAI money.
+      Empty = no caller auth (loopback-only personal servers).
 
 ---
 

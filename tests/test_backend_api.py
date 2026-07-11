@@ -154,6 +154,12 @@ def test_ask_refuses_non_localhost(client: Any) -> None:
     assert "local-only" in r.text
 
 
+def test_devsession_refuses_non_localhost(client: Any) -> None:
+    # Hands out the machine owner's session — same guard as /api/ask.
+    r = client.get("/api/devsession")
+    assert r.status_code == 403
+
+
 def test_ask_caller_allowed_rules() -> None:
     from backend.main import ask_caller_allowed
 
@@ -175,6 +181,68 @@ def test_api_docs_served(client: Any) -> None:
     assert "/api/chat" in schema["paths"]
 
 
+def test_chat_requires_api_key_when_configured(client: Any, monkeypatch: Any) -> None:
+    from ghostgpt.config import settings
+
+    monkeypatch.setattr(settings, "server_api_key", "sekrit")
+    body = {"poll": True, "message": "m", "thread_id": "t"}
+
+    # No key / wrong key → 401 with the shared envelope; right key → served.
+    assert client.post("/api/chat", json=body).status_code == 401
+    assert client.post("/api/chat", json=body).json()["code"] == "bad_api_key"
+    wrong = client.post("/api/chat", json=body, headers={"X-GhostGPT-Key": "nope"})
+    assert wrong.status_code == 401
+    ok = client.post("/api/chat", json=body, headers={"X-GhostGPT-Key": "sekrit"})
+    assert ok.status_code == 200 and ok.json() == {"status": "unknown"}
+
+
+def test_session_cache_roundtrip_ttl_and_cap() -> None:
+    from ghostgpt.agent_service import (
+        SESSION_CAP,
+        SESSION_STATE_ATTRS,
+        SESSION_TTL_SECONDS,
+        _session_states,
+        restore_session,
+        save_session,
+    )
+    from ghostgpt.inventory import SessionContext
+    from ghostgpt.scouting import ScoutedActivity
+
+    def ctx() -> SessionContext:
+        return SessionContext(service=None, manifest=None, membership_type=3, membership_id="self")  # type: ignore[arg-type]
+
+    _session_states.clear()
+    roster = ScoutedActivity(
+        activity_id="a1", mode_label="Raid", activity_name="VoG", period="", modes=(4,)
+    )
+
+    # Round-trip: a fresh context gets the previous turn's scouting state back.
+    first = ctx()
+    first.last_scout = roster
+    first.raid_reports["p1"] = "cached-report"  # type: ignore[assignment]
+    save_session(first, "t1", now=1000.0)
+    second = ctx()
+    restore_session(second, "t1", now=1001.0)
+    assert second.last_scout is roster
+    assert second.raid_reports == {"p1": "cached-report"}
+
+    # TTL: an expired thread starts fresh (and is dropped from the store).
+    third = ctx()
+    restore_session(third, "t1", now=1000.0 + SESSION_TTL_SECONDS + 1)
+    assert third.last_scout is None and "t1" not in _session_states
+
+    # Cap: oldest thread is evicted once over the limit.
+    for i in range(SESSION_CAP + 5):
+        save_session(ctx(), f"cap-{i}", now=2000.0)
+    assert len(_session_states) == SESSION_CAP and "cap-0" not in _session_states
+
+    # Every cached attr actually exists on SessionContext (guards against drift).
+    probe = ctx()
+    for attr in SESSION_STATE_ATTRS:
+        assert hasattr(probe, attr)
+    _session_states.clear()
+
+
 def test_auth_login_redirects_to_bungie_with_state_cookie(client: Any) -> None:
     r = client.get("/auth/login", follow_redirects=False)
     assert r.status_code == 302
@@ -185,3 +253,27 @@ def test_auth_login_redirects_to_bungie_with_state_cookie(client: Any) -> None:
 def test_auth_callback_rejects_bad_state(client: Any) -> None:
     r = client.get("/auth/callback?code=abc&state=notmine")
     assert r.status_code == 400
+
+
+def test_auth_callback_hands_off_to_frontend_origin(client: Any, monkeypatch: Any) -> None:
+    # Separately-hosted frontend: after the (stubbed) code exchange, the callback
+    # must redirect to FRONTEND_ORIGIN with the payload in the URL FRAGMENT.
+    import backend.main as backend_main
+    from ghostgpt.config import settings
+
+    async def fake_exchange(code: str) -> dict[str, Any]:
+        return {"access_token": "tok", "membership_type": 3,
+                "membership_id": "m1", "display_name": "Guardian"}
+
+    monkeypatch.setattr(backend_main, "exchange_code", fake_exchange)
+    monkeypatch.setattr(settings, "frontend_origin", "https://my-ghost.app/")
+
+    client.cookies.set("ghostgpt_oauth_state", "st4te")
+    r = client.get("/auth/callback?code=abc&state=st4te", follow_redirects=False)
+
+    assert r.status_code == 302
+    location = r.headers["location"]
+    assert location.startswith("https://my-ghost.app/#ghostgpt_auth=")
+    assert "tok" in location and "m1" in location
+    # The fragment carries the payload; nothing auth-shaped may be in the query.
+    assert "?" not in location

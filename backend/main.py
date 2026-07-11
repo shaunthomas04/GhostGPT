@@ -20,8 +20,8 @@ Run from the repo root (so the `ghostgpt` package imports):
 AUTH MODEL — identical to the functions: the client performs OAuth and sends its
 Bungie tokens with each request; the server never persists them and builds a
 short-lived BungieService per call. Conversation memory is an in-process
-MemorySaver keyed by thread_id — swap for a durable checkpointer (Postgres/
-Redis) for multi-process deployments.
+MemorySaver keyed by thread_id — hence ONE worker (an accepted constraint; no
+databases, by owner decision).
 """
 
 from __future__ import annotations
@@ -116,9 +116,15 @@ class ChatRequest(BaseModel):
 
 
 @app.post("/api/chat")
-async def chat(body: ChatRequest) -> JSONResponse:
+async def chat(body: ChatRequest, request: Request) -> JSONResponse:
     """Single conversational turn with the GhostGPT agent — or, with
     {"poll": true}, read back a finished turn after a proxy timeout."""
+    # Caller auth for publicly-reachable servers: when SERVER_API_KEY is set,
+    # every /api/chat call (poll included — it can read conversations) must
+    # present it. Loopback-only personal servers leave it unset.
+    if settings.server_api_key and request.headers.get("X-GhostGPT-Key") != settings.server_api_key:
+        return _error("This server requires an API key (X-GhostGPT-Key).", "bad_api_key", 401)
+
     if body.poll:
         if not body.message or not body.thread_id:
             return _error("poll requires message and thread_id.", "bad_request", 400)
@@ -173,6 +179,43 @@ async def chat(body: ChatRequest) -> JSONResponse:
 async def health() -> dict[str, Any]:
     """Liveness probe — does not touch Bungie or the LLM."""
     return {"status": "ok", "service": "ghostgpt-agent"}
+
+
+@app.get("/api/devsession")
+async def devsession(request: Request) -> Response:
+    """LOCAL-ONLY dev bridge: the CLI's saved Bungie session as an auth payload
+    the web app can adopt — so local frontend development gets real data without
+    a browser OAuth round-trip (which Bungie's HTTPS-redirect rule blocks on
+    plain-http localhost). Same caller guard as /api/ask: this hands out the
+    machine owner's session and must never be reachable remotely."""
+    caller = request.client.host if request.client else ""
+    if not ask_caller_allowed(caller, settings.ask_allow_private):
+        return PlainTextResponse("devsession is local-only.", status_code=403)
+
+    from ghostgpt.auth import is_token_expired, load_tokens, refresh_access_token
+
+    tokens = load_tokens()
+    if tokens is None:
+        return _error(
+            "No saved Bungie session — run `python -m ghostgpt.cli` once to log in.",
+            "no_session",
+            503,
+        )
+    if is_token_expired(tokens):
+        try:
+            tokens = await refresh_access_token(tokens)
+        except Exception:
+            return _error(
+                "Couldn't refresh the Bungie session — run `python -m ghostgpt.cli` to re-auth.",
+                "no_session",
+                503,
+            )
+    return JSONResponse({
+        "access_token": tokens["access_token"],
+        "membership_type": tokens["membership_type"],
+        "membership_id": tokens["membership_id"],
+        "display_name": tokens.get("display_name", "Guardian"),
+    })
 
 
 def ask_caller_allowed(host: str, allow_private: bool) -> bool:
@@ -272,7 +315,7 @@ async def auth_login() -> RedirectResponse:
 
 
 @app.get("/auth/callback")
-async def auth_callback(request: Request) -> HTMLResponse:
+async def auth_callback(request: Request) -> Response:
     """Finish OAuth: validate state, exchange the code, hand tokens to the SPA
     via sessionStorage — so the token never lands in the URL or history."""
     import json as jsonmod
@@ -291,6 +334,21 @@ async def auth_callback(request: Request) -> HTMLResponse:
             f"Bungie auth failed: {exc or type(exc).__name__}", status_code=502
         )
 
+    # Separately-hosted frontend: hand the payload over in the URL FRAGMENT
+    # (never sent to servers, never logged); auth.ts adopts and scrubs it.
+    if settings.frontend_origin:
+        from urllib.parse import quote
+
+        fragment = quote(jsonmod.dumps(payload))
+        resp = RedirectResponse(
+            f"{settings.frontend_origin.rstrip('/')}/#ghostgpt_auth={fragment}",
+            status_code=302,
+        )
+        resp.headers["Cache-Control"] = "private, no-store"
+        resp.delete_cookie(_STATE_COOKIE)
+        return resp
+
+    # Same-origin frontend (served by this server): stash in sessionStorage.
     # Double json.dumps -> a safely-escaped JS string literal.
     js_literal = jsonmod.dumps(jsonmod.dumps(payload))
     html = (
