@@ -1,9 +1,8 @@
 """Audit logging for every Bungie write action (CLAUDE.md requirement).
 
-The production design calls for PostgreSQL; the CLI ships a JSONL file logger
-behind the same `AuditLogger` Protocol so the backend can be swapped (e.g. a
-Postgres logger in a future FastAPI deployment) without touching the service
-layer.
+A JSONL file logger is the permanent design (no databases — owner decision).
+It sits behind the `AuditLogger` Protocol so tests can inject a stub without
+touching the service layer.
 """
 
 import json

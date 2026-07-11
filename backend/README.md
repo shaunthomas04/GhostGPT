@@ -84,30 +84,50 @@ api.your-domain.com {
 
 Frontends then point at `https://api.your-domain.com`. Two cautions:
 
-- **You pay the OpenAI bill for every request your server answers**, and there
-  is no caller authentication yet beyond a valid Bungie token — treat a public
-  instance as personal infrastructure, not an open API, until a server API key
-  layer exists.
+- **You pay the OpenAI bill for every request your server answers** — so on any
+  publicly reachable instance, set `SERVER_API_KEY` in `.env`: `/api/chat` then
+  requires a matching `X-GhostGPT-Key` header from callers (your frontend sends
+  it). Leave it empty for loopback-only personal servers.
 - Register `https://api.your-domain.com/auth/callback` on your Bungie app only
   if a same-origin frontend uses the server's OAuth routes; separate frontends
   register their own redirect and run their own OAuth.
 
 ## Connecting a frontend
 
-- **Same origin** (simplest): build any SPA and volume-mount it —
-  `-v ./web/dist:/app/web/dist:ro`. No CORS needed; the server's `/auth/*`
-  routes work as-is.
-- **Separate origin** (Vercel/Netlify/etc.): set
-  `CORS_ORIGIN=https://your-frontend.example` in `.env`. The frontend does its
-  own Bungie OAuth and sends the user's token with each `/api/chat` request —
-  the API is documented live at `/api/docs`.
+The bundled web app (and any frontend built like it) targets a server via ONE
+knob: `VITE_API_BASE`. Three arrangements:
+
+- **Same origin** (simplest): serve the frontend from this server — volume-mount
+  a built SPA at `-v ./web/dist:/app/web/dist:ro`. Leave `VITE_API_BASE`,
+  `CORS_ORIGIN`, and `FRONTEND_ORIGIN` all empty. Login and API just work.
+- **Separate origin, bundled frontend** (Vercel/Netlify/your own box): build the
+  web app pointed at the server, and tell the server about the frontend:
+
+  ```bash
+  # frontend side (web/):
+  VITE_API_BASE=https://api.example.com npm run build   # or web/.env.local
+
+  # server side (.env):
+  CORS_ORIGIN=https://my-ghost.app       # lets the frontend call /api/chat
+  FRONTEND_ORIGIN=https://my-ghost.app   # login handoff: /auth/callback
+                                         # redirects back to the frontend with
+                                         # the auth payload in the URL fragment
+  ```
+
+  With both set, the "Connect with Bungie" button works cross-origin: the
+  browser hops to the server's `/auth/login`, Bungie authenticates, and the
+  callback bounces back to the frontend carrying the session.
+- **Your own custom frontend**: same `CORS_ORIGIN` setup; either reuse the
+  server's `/auth/*` flow exactly as above, or run your own Bungie OAuth and
+  send the user's token with each `/api/chat` request. The API is documented
+  live at `/api/docs`.
 
 ## Known limits
 
-- **One worker / one replica.** Conversation memory (and the poll-recovery
-  flow) lives in-process (`MemorySaver`). Swap in a durable checkpointer
-  before scaling out.
-- Tool-layer session state (e.g. the scouted roster) is per-request over HTTP;
-  follow-ups re-scout. A per-thread session cache is the planned fix.
+- **One worker / one replica.** Conversation memory, the poll-recovery flow,
+  and the per-thread session cache live in-process — an accepted constraint
+  (no databases, by design).
+- Sessions (conversation + scouted rosters + report caches) don't survive a
+  server restart; they also idle out after 30 minutes.
 - `/api/ask` answers as the token owner's account; it refuses non-local
   callers (see `ASK_ALLOW_PRIVATE` above).

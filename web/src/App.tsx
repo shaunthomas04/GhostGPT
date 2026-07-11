@@ -1,6 +1,14 @@
 import { Suspense, lazy, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, TimeoutError, pollResult, sendMessage } from "./api";
-import { DEV_LOGIN_AVAILABLE, clearAuth, connectBungie, enterDevMode, getAuth, isDevAuth } from "./auth";
+import {
+  DEV_LOGIN_AVAILABLE,
+  clearAuth,
+  connectBungie,
+  enterDevMode,
+  enterLocalSession,
+  getAuth,
+  isDevAuth,
+} from "./auth";
 import DialogPanel from "./DialogPanel";
 import type { BungieAuth, ChatMessage, ChatResponse } from "./types";
 
@@ -147,9 +155,21 @@ export default function App() {
             Connect with Bungie
           </button>
           {DEV_LOGIN_AVAILABLE && (
-            <button className="option dev" onClick={() => setAuth(enterDevMode())}>
-              Local dev — skip auth
-            </button>
+            <>
+              <button className="option dev" onClick={() => setAuth(enterDevMode())}>
+                Local dev — sample data
+              </button>
+              <button
+                className="option dev"
+                onClick={async () => {
+                  const session = await enterLocalSession();
+                  if (session) setAuth(session);
+                  else setNotice("No local session — run `python -m ghostgpt.cli` once, with the server up.");
+                }}
+              >
+                Local dev — real data (CLI session)
+              </button>
+            </>
           )}
         </div>
       </div>

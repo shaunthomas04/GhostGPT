@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     # Set CORS_ORIGIN to a frontend's origin (e.g. https://my-ghost.app) to let a
     # separately-hosted frontend call this server; empty = same-origin only.
     cors_origin: str = ""
+    # Where /auth/callback sends the user after login. Empty = same-origin (the
+    # SPA this server serves). Set it to a separately-hosted frontend's origin
+    # (usually the same value as CORS_ORIGIN) and the callback redirects there
+    # with the auth payload in the URL fragment instead.
+    frontend_origin: str = ""
+    # When set, POST /api/chat requires a matching X-GhostGPT-Key header. Set it
+    # on any PUBLICLY reachable server — every chat turn spends the operator's
+    # OpenAI money, and a Bungie token alone shouldn't unlock that. Empty (the
+    # default) means no caller auth: right for loopback-only/personal servers.
+    server_api_key: str = ""
     # /api/ask normally answers loopback callers only (it acts as the machine
     # owner's account). Docker NAT makes even the host's own requests arrive from
     # the bridge network, so the compose file sets ASK_ALLOW_PRIVATE=1 and binds

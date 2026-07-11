@@ -1,10 +1,30 @@
+import { API_BASE } from "./config";
 import type { BungieAuth } from "./types";
 
 const AUTH_KEY = "ghostgpt_auth";
 
-// The auth payload is written to sessionStorage by the /auth/callback page after
-// the server-side token exchange. We only read it here.
+// Cross-origin login handoff: when the BACKEND is on another origin (see
+// config.ts), its /auth/callback can't write our sessionStorage — instead it
+// redirects here with the auth payload in the URL FRAGMENT (never sent to any
+// server, never logged). Adopt it, then scrub it from the address bar/history.
+function adoptAuthFromHash(): void {
+  const match = window.location.hash.match(/^#ghostgpt_auth=(.+)$/);
+  if (!match) return;
+  try {
+    const payload = JSON.parse(decodeURIComponent(match[1])) as BungieAuth;
+    if (payload.access_token) {
+      sessionStorage.setItem(AUTH_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // malformed fragment — ignore it, but still scrub it below
+  }
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+
+// The auth payload is written to sessionStorage by the /auth/callback page
+// (same-origin backend) or arrives in the URL fragment (cross-origin backend).
 export function getAuth(): BungieAuth | null {
+  adoptAuthFromHash();
   const raw = sessionStorage.getItem(AUTH_KEY);
   if (!raw) return null;
   try {
@@ -19,11 +39,11 @@ export function clearAuth(): void {
   sessionStorage.removeItem(AUTH_KEY);
 }
 
-// Kick off Bungie OAuth. Navigates to the same-origin /auth/login route, which
-// Hosting rewrites to the server function — the client never sees Bungie's
-// client id/secret or the Cloud Run URL.
+// Kick off Bungie OAuth on the backend (same-origin by default; API_BASE when
+// the backend lives elsewhere). The token exchange happens server-side — the
+// client never sees Bungie's client id/secret.
 export function connectBungie(): void {
-  window.location.assign("/auth/login");
+  window.location.assign(`${API_BASE}/auth/login`);
 }
 
 // ── Local dev bypass ──────────────────────────────────────────────────────────
@@ -55,4 +75,21 @@ export function enterDevMode(): BungieAuth {
   };
   sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
   return auth;
+}
+
+/** Dev builds only: adopt the CLI's saved Bungie session from the LOCAL server
+ * (`/api/devsession`, localhost-guarded) — real account data during frontend
+ * development without a browser OAuth round-trip. Null when there's no local
+ * server or no saved session (run `python -m ghostgpt.cli` once). */
+export async function enterLocalSession(): Promise<BungieAuth | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/devsession`);
+    if (!res.ok) return null;
+    const auth = (await res.json()) as BungieAuth;
+    if (!auth.access_token) return null;
+    sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+    return auth;
+  } catch {
+    return null;
+  }
 }

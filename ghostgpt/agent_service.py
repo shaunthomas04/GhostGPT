@@ -15,6 +15,8 @@ post-timeout result recovery, and the Bungie OAuth code exchange. The HTTP
 layers own only transport concerns (routing, status codes, cookies).
 """
 
+import time
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -29,6 +31,68 @@ from ghostgpt.manifest import ManifestService
 from ghostgpt.tools import create_tools
 
 BUNGIE_TOKEN_URL = "https://www.bungie.net/platform/app/oauth/token/"
+
+# ── Per-thread tool-session cache ─────────────────────────────────────────────
+# Each HTTP request builds a fresh SessionContext, so without this the scouted
+# roster and per-player report caches die between turns — a follow-up like
+# "rank them" would re-scout and could land on a DIFFERENT (newer) activity
+# than the one the user was talking about. The LLM's conversation memory
+# survives via the checkpointer; this is its tool-layer counterpart, keyed by
+# the same thread_id. In-process on purpose (no databases): entries expire
+# after a TTL and the map is capped LRU-style.
+
+# The SessionContext fields that carry cross-turn scouting state. Inventory
+# state (characters/item_index) is deliberately NOT cached — it must be fresh
+# per turn because transfers change it.
+SESSION_STATE_ATTRS: tuple[str, ...] = (
+    "last_scout",
+    "fireteam",
+    "player_analyses",
+    "raid_reports",
+    "dungeon_reports",
+    "trials_reports",
+    "crucible_reports",
+    "competitive_reports",
+    "iron_banner_reports",
+    "gambit_reports",
+    "nightfall_reports",
+    "player_aggregates",
+)
+
+SESSION_TTL_SECONDS = 30 * 60.0  # a chat pause longer than this starts fresh
+SESSION_CAP = 200                # max concurrently-remembered threads
+
+_session_states: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+
+
+def restore_session(ctx: SessionContext, thread_id: str, now: float | None = None) -> None:
+    """Load the thread's cached scouting state into a fresh SessionContext (no-op
+    for unknown/expired threads)."""
+    now = time.monotonic() if now is None else now
+    entry = _session_states.get(thread_id)
+    if entry is None:
+        return
+    saved_at, state = entry
+    if now - saved_at > SESSION_TTL_SECONDS:
+        del _session_states[thread_id]
+        return
+    for attr in SESSION_STATE_ATTRS:
+        setattr(ctx, attr, state[attr])
+
+
+def save_session(ctx: SessionContext, thread_id: str, now: float | None = None) -> None:
+    """Remember the thread's scouting state for its next turn, evicting expired
+    entries and the oldest thread when over the cap."""
+    now = time.monotonic() if now is None else now
+    _session_states.pop(thread_id, None)
+    _session_states[thread_id] = (
+        now,
+        {attr: getattr(ctx, attr) for attr in SESSION_STATE_ATTRS},
+    )
+    for tid in [t for t, (ts, _) in _session_states.items() if now - ts > SESSION_TTL_SECONDS]:
+        del _session_states[tid]
+    while len(_session_states) > SESSION_CAP:
+        _session_states.popitem(last=False)
 
 
 def shape_result(messages: list[Any]) -> dict[str, Any]:
@@ -72,6 +136,10 @@ async def run_turn(
             membership_type=membership_type,
             membership_id=membership_id,
         )
+        # Carry the thread's scouting state across HTTP turns, so follow-ups
+        # ("rank them", "how good is the second player?") talk about the SAME
+        # roster instead of re-scouting.
+        restore_session(ctx, thread_id)
         tools = create_tools(ctx)
         agent = create_agent(tools, checkpointer=checkpointer)
         config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
@@ -79,6 +147,7 @@ async def run_turn(
         result = await agent.ainvoke(
             {"messages": [HumanMessage(content=message)]}, config
         )
+        save_session(ctx, thread_id)
 
     return shape_result(result["messages"])
 

@@ -1,73 +1,69 @@
 # GhostGPT — Web
 
-A small React + TypeScript chat client for the GhostGPT agent.
+A React + TypeScript chat client for the GhostGPT agent: 3D Ghost scene, dialog
+panel, and a result card per lookup kind.
 
-## How it stays private
+## Pointing it at a server
 
-The app only ever calls **same-origin** paths:
+The app talks to whatever backend `VITE_API_BASE` names — that's the only knob:
 
-- `/api/chat` → the `chat` function
-- `/auth/login`, `/auth/callback` → the OAuth functions
-
-Firebase Hosting **rewrites** (in the root `firebase.json`) map those to the
-Cloud Functions server-side, so the real Cloud Run URLs never appear in the
-client bundle or the browser network tab. (A browser app can't hide *that* it
-calls `/api/chat` — but the actual function endpoint is masked.)
-
-## Bungie auth flow
-
-1. User clicks **Connect with Bungie** → navigates to `/auth/login`.
-2. `authlogin` redirects to Bungie with a CSRF `state` cookie.
-3. Bungie redirects back to `/auth/callback`; `authcallback` exchanges the code
-   for tokens **server-side** (the client secret never reaches the browser),
-   resolves the Destiny membership, and returns a tiny page that stashes the
-   access token in `sessionStorage` and bounces to `/`.
-4. `chat` requests send that access token in the body.
-
-Tokens live only in `sessionStorage` (cleared on tab close / Disconnect). The
-access token lasts ~1 hour; on expiry the app drops back to the connect screen.
-
-## One-time setup (required before it works)
-
-In your **Bungie app settings** (https://www.bungie.net/en/Application), set the
-OAuth **Redirect URL** to your hosting callback:
-
-```
-https://ghostgpt-agent.web.app/auth/callback
-```
-
-Set the client id/secret as Firebase secrets (used by the auth functions):
+| You want | `VITE_API_BASE` | Notes |
+|---|---|---|
+| Local dev against a local server | *(unset)* | `npm run dev` proxies `/api` + `/auth` to `http://127.0.0.1:8000` (run `uvicorn backend.main:app --reload` from the repo root) |
+| A build served BY the backend | *(unset)* | same origin — mount `web/dist` into the container (`backend/README.md`) |
+| A build hosted elsewhere (Vercel/Netlify/…) pointed at your server | `https://api.example.com` | set at build time (below); the SERVER must also set `CORS_ORIGIN` and `FRONTEND_ORIGIN` to this frontend's origin |
 
 ```bash
-firebase functions:secrets:set BUNGIE_CLIENT_ID
-firebase functions:secrets:set BUNGIE_CLIENT_SECRET
+# one-off:
+VITE_API_BASE=https://api.example.com npm run build
+
+# or persist it:
+cp .env.example .env.local     # edit VITE_API_BASE, then npm run build / npm run dev
 ```
+
+How cross-origin login works: **Connect with Bungie** navigates the browser to
+`{VITE_API_BASE}/auth/login`; the server does the OAuth exchange (the client
+secret never reaches the browser) and — because `FRONTEND_ORIGIN` is set —
+redirects back here with the auth payload in the **URL fragment** (never sent
+to any server or logged). `auth.ts` adopts it into `sessionStorage` and scrubs
+the address bar. On a same-origin deployment the callback writes
+`sessionStorage` directly instead.
+
+Tokens live only in `sessionStorage` (cleared on tab close / Disconnect); the
+access token lasts ~1 hour, then the app drops back to the connect screen.
 
 ## Develop
 
 ```bash
 cd web
 npm install
-npm run dev          # http://localhost:5173
+npm run dev          # http://localhost:5173, proxying to the local backend
 ```
 
-Dev proxies `/api` and `/auth` to the deployed Hosting site (see
-`HOSTING_ORIGIN` in `vite.config.ts`), so the functions must be deployed first.
+Two dev-only buttons on the connect gate (compiled out of production builds;
+both governed by `DEV_LOGIN_ENABLED` in `src/auth.ts`):
 
-## Build & deploy
+- **Local dev — sample data**: no backend, no login — chat against canned data;
+  type `weekly`, `raid`, `nightfall`, `multi`, `error`, … to preview every card
+  (`src/devMock.ts`).
+- **Local dev — real data (CLI session)**: adopts the Bungie session the CLI
+  saved (`python -m ghostgpt.cli`, run once) from the local server's
+  localhost-guarded `/api/devsession` — real account data without a browser
+  OAuth round-trip, which Bungie's HTTPS-redirect rule blocks on plain-http
+  localhost.
+
+## Build
 
 ```bash
-npm run build                       # outputs web/dist
-firebase deploy --only functions,hosting
+npm run build        # outputs web/dist
 ```
 
-After deploying the new functions, allow public invocation for the two OAuth
-functions (same as chat/health):
+Deploy `web/dist` anywhere static — or hand it to the backend to serve
+(volume-mount, see `backend/README.md`).
 
-```bash
-for fn in authlogin authcallback; do
-  gcloud run services add-iam-policy-binding $fn \
-    --member=allUsers --role=roles/run.invoker \
-    --region us-central1 --project ghostgpt-agent
-done
-```
+---
+
+*Legacy note: the Firebase Hosting + Cloud Functions deployment this app
+originally targeted is deprecated (`functions/`); the FastAPI backend is the
+production path. To point dev at the old deployed site anyway, flip
+`USE_LOCAL_BACKEND` in `vite.config.ts`.*

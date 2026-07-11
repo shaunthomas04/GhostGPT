@@ -1,4 +1,5 @@
 import { getAuth, isDevAuth } from "./auth";
+import { API_BASE } from "./config";
 import type { ChatResponse } from "./types";
 
 // Thrown when the Bungie session is gone — the UI bounces back to the connect
@@ -35,7 +36,7 @@ export async function sendMessage(message: string, threadId: string): Promise<Ch
 
   let res: Response;
   try {
-    res = await fetch("/api/chat", {
+    res = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -93,7 +94,7 @@ export type PollOutcome =
  * proxy — no tokens needed; nothing is re-run. */
 export async function pollResult(message: string, threadId: string): Promise<PollOutcome> {
   try {
-    const res = await fetch("/api/chat", {
+    const res = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ poll: true, message, thread_id: threadId }),

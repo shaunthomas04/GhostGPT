@@ -23,7 +23,7 @@ Example interactions:
 |---|---|
 | God Roll Analysis (light.gg link lookup) | ✅ COMPLETE |
 | Stat Optimizer (`optimize_stats`) | ✅ COMPLETE |
-| Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — full build generation still to come |
+| Inventory Management (search/list/transfer/postmaster) | 🚧 IN PROGRESS — remaining: basic character management. Full build generation & fashion generation are EXTERNAL models (separate repo, integrated here when trained — decision 2026-07-11) |
 | Weekly Content Report (`weekly_report`) | ✅ COMPLETE (2026-07-08) — featured raids/dungeons + Nightfall tiers with live modifiers (Surges/Threats/Overcharged/Champions/Banes, `{var:N}` resolved via component 1200). FEATURED = an activity version carries the weekly `challenges` objective (component 204) — verified against community trackers 2026-07-08; Master availability is NOT the signal (several rotators keep Master up in off weeks). Current-expansion content (Desert Perpetual, Equilibrium) has its challenge always active, so it always shows featured. Weekly pinnacle rewards were RETIRED in The Edge of Fate (verified: character milestones carry no pinnacle reward categories) — the report says so instead of inventing a list. New raids/dungeons Bungie ships without mode tags must be added to `_KNOWN_RAIDS`/`_KNOWN_DUNGEONS` in manifest.py (The Desert Perpetual was untagged) |
 | Activity Reports (player scouting) | ✅ COMPLETE (2026-07-07) — GM tracking verified live across all eras (Ordeal GMs, named GM Nightfalls, GM Conquests — Conquest clears confirmed landing on the ": Customize" hashes). Ultimate Conquests (the Portal tier above GM) FOLD INTO the GM clear total (product decision 2026-07-07); Expert/Master Conquests stay excluded; reports show the legacy vs current-era split. Known limits (inherent): fastest-full-clear scan is budgeted (25 PGCRs per activity, shortest-first), so heavy checkpoint farmers can show "no full clear"; Iron Banner/per-playlist totals can diverge from third-party trackers |
 
@@ -114,8 +114,7 @@ User
 | Agent orchestration | LangGraph |
 | LLM abstraction | LangChain |
 | Data validation | Pydantic v2 |
-| Database | PostgreSQL |
-| Cache / session | Redis |
+| Persistence | File-based (JSONL audit log, on-disk manifest cache, in-process session state) — **no database, by owner decision 2026-07-11** |
 | Frontend | React + TypeScript |
 | Auth | Bungie OAuth 2.0 |
 | Containerization | Docker / Docker Compose |
@@ -179,7 +178,8 @@ build/stat optimization.
   when all of them had actually landed. Always pair item components with the inventory
   components.
 - Transfers are reversible and low-risk, so no confirmation workflow is required.
-- **All write actions must be logged.** Maintain audit trails in PostgreSQL.
+- **All write actions must be logged.** Audit trail is a JSONL file
+  (`~/.ghostgpt/audit.log`, `ghostgpt/audit.py`) — no database.
 - Surface planned actions to the user when the request involves multiple transfers or a full equipment swap.
 
 ### API Isolation Rule
@@ -305,10 +305,13 @@ class BuildRequest(BaseModel):
 - Transfer items between characters and vault
 - Basic character management
 
-### Phase 3 — Build Generation (✅ stat optimization complete; full BuildRequest flow pending)
-- Structured `BuildRequest` creation via LLM
+### Phase 3 — Build Generation (✅ stat optimization complete; generation models EXTERNAL)
 - Deterministic armor optimization (✅ `optimize_stats` — done)
-- Full equipment automation from a natural language prompt
+- **Full build generation and fashion generation are models trained in a
+  SEPARATE repo** (owner decision 2026-07-11) and will be brought over here when
+  complete. Do NOT build an LLM strategy layer for them in this repo — this
+  repo's job is the integration surface: the deterministic engine, the
+  `BuildRequest` contract, and the tools that will consume the models' output.
 
 ---
 
@@ -320,13 +323,14 @@ class BuildRequest(BaseModel):
 - **Minimize agent autonomy.** The agent orchestrates; deterministic code executes.
 - **Favor deterministic behavior.** If the same input can produce different outputs, that is a bug unless it's an LLM explanation layer.
 - **Bungie API isolated behind service layers.** Nothing touches the API directly except `BungieService`.
-- **All external calls must be mockable.** Every service that talks to Bungie, PostgreSQL, or Redis must accept dependency injection.
-- **Write code as if GhostGPT will support thousands of concurrent users.** Design for horizontal scale from day one.
+- **All external calls must be mockable.** Every service that talks to Bungie (or any future external system) must accept dependency injection.
+- **No databases** (owner decision 2026-07-11). Persistence is files + in-process state; do not introduce PostgreSQL/Redis/etc.
 
 ---
 
 ## Future Vision (Backlog — Not Yet Scoped)
 
+- Full build generation + fashion generation — TRAINED MODELS from a separate repo, integrated here when complete (see Phase 3 note)
 - Immersive web UI: a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene (idle float, shell animation while thinking), with chat/inventory/build panels composed into the scene HUD-style (see README "Web UI vision")
 - Artifact perk recommendations by activity
 - Raid-specific and dungeon-specific build presets
