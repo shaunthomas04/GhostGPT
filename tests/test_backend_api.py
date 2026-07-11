@@ -154,6 +154,27 @@ def test_ask_refuses_non_localhost(client: Any) -> None:
     assert "local-only" in r.text
 
 
+def test_ask_caller_allowed_rules() -> None:
+    from backend.main import ask_caller_allowed
+
+    # Loopback always allowed; private ranges only behind the Docker flag;
+    # public addresses and non-addresses never.
+    assert ask_caller_allowed("127.0.0.1", False)
+    assert ask_caller_allowed("::1", False)
+    assert not ask_caller_allowed("172.17.0.1", False)   # Docker bridge, flag off
+    assert ask_caller_allowed("172.17.0.1", True)        # Docker bridge, flag on
+    assert ask_caller_allowed("192.168.1.20", True)
+    assert not ask_caller_allowed("8.8.8.8", True)       # public — never
+    assert not ask_caller_allowed("testclient", True)    # not an address — never
+
+
+def test_api_docs_served(client: Any) -> None:
+    # Self-hosters get interactive API docs for building their own frontends.
+    assert client.get("/api/docs").status_code == 200
+    schema = client.get("/api/openapi.json").json()
+    assert "/api/chat" in schema["paths"]
+
+
 def test_auth_login_redirects_to_bungie_with_state_cookie(client: Any) -> None:
     r = client.get("/auth/login", follow_redirects=False)
     assert r.status_code == 302
