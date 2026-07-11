@@ -213,7 +213,14 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 ## Infrastructure
 - [ ] PostgreSQL (audit trail)
 - [ ] Redis (session / cache)
-- [ ] FastAPI backend
+- [x] FastAPI backend — `backend/main.py` (2026-07-10): same routes/contracts/
+      error envelope as the Cloud Functions, so the web client works against
+      either. Agent access shared via `ghostgpt/agent_service.py` (shape a turn,
+      run a turn, poll a checkpointed turn, OAuth code exchange) — functions/
+      main.py now consumes the same module, so the surfaces can't drift. Serves
+      `web/dist` when built (one uvicorn process = full deployment); vite dev
+      proxies to it via `USE_LOCAL_BACKEND` in web/vite.config.ts. In-process
+      MemorySaver → single worker until a durable checkpointer lands.
 - [~] React + TypeScript frontend — `web/` (Vite + React + three.js): Ghost scene,
       chat dialog, and a lookup card per payload kind (scouting reports, weekly
       report). Still to come: inventory/build panels (see README "Web UI vision").

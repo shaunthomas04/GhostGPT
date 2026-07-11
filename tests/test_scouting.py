@@ -327,7 +327,7 @@ def test_read_flawless() -> None:
     # Single current-era metric still works.
     assert read_flawless(metrics(**{"3273582723": 7})) == 7
     assert read_flawless(metrics(**{"3273582723": 0})) == 0
-    # All-time = sum across non-overlapping era metrics (the DeCaps#7424 case: all 20
+    # All-time = sum across non-overlapping era metrics (verified live: all 20
     # flawless were earned in the S10→Episode 2 era, which the current era reports 0).
     assert read_flawless(metrics(**{"1765255052": 20, "3273582723": 0})) == 20
     assert read_flawless(metrics(**{"2590760275": 3, "1765255052": 20, "3273582723": 5})) == 28
@@ -561,7 +561,7 @@ def test_build_clear_report_groups_versions_and_counts_completions() -> None:
             {"activityHash": 8002, "values": {"activityCompletions": _leaf(3)}},
         ]},
     ]
-    report = build_clear_report(aggregates, groups, "DeCaps#7424")
+    report = build_clear_report(aggregates, groups, "Slizzy#1876")
 
     assert report.total_clears == 10
     assert report.verified is False
@@ -1326,8 +1326,8 @@ async def test_report_auto_scouts_and_fuzzy_matches_teammate_name() -> None:
         "period": "2026-06-17T20:00:00Z",
         "activityDetails": {"referenceId": 8001, "instanceId": "act-9", "mode": 4},
         "entries": [
-            _entry("OniiSean", 5644, "oni"),
-            _entry("DeCaps", 7424, "dec", char_class="Hunter"),
+            _entry("Nyxblade", 451, "oni"),
+            _entry("Duskfall", 7424, "dec", char_class="Hunter"),
         ],
     }
     service = StubScoutService(
@@ -1341,19 +1341,19 @@ async def test_report_auto_scouts_and_fuzzy_matches_teammate_name() -> None:
     )
     tools = _tools(service)
 
-    # No scout_players call first; "onisean" must still resolve via auto-scout.
+    # No scout_players call first; "nixblade" must still resolve via auto-scout.
     result = await tools["activity_report"].ainvoke(
-        {"player": "onisean", "activity": "vault of glass"}
+        {"player": "nixblade", "activity": "vault of glass"}
     )
 
-    assert "OniiSean#5644" in result
+    assert "Nyxblade#0451" in result
     assert "Vault of Glass (raid)" in result
     assert "Clears (final-encounter completions): 4" in result
 
 
 def test_resolve_participant_normalizes_handle_separators() -> None:
-    # Users type spaces where a handle has underscores/hyphens: "big ragga" must
-    # find "big_ragga_the_opp_stoppa#7148"; short queries stay strict.
+    # Users type spaces where a handle has underscores/hyphens: "vault goblin" must
+    # find "vault_goblin_the_loot_hoarder#1337"; short queries stay strict.
     from ghostgpt.scouting import Participant, ScoutedActivity
     from ghostgpt.tools import _resolve_participant
 
@@ -1367,14 +1367,14 @@ def test_resolve_participant_normalizes_handle_separators() -> None:
     roster = ScoutedActivity(
         activity_id="a1", mode_label="Raid", activity_name="VoG", period="",
         participants=[
-            player("big_ragga_the_opp_stoppa#7148", "p1"),
-            player("OniiSean-_-#5644", "p2"),
+            player("vault_goblin_the_loot_hoarder#1337", "p1"),
+            player("Nyxblade-_-#0451", "p2"),
         ],
     )
 
-    match = _resolve_participant(roster, "big ragga")
+    match = _resolve_participant(roster, "vault goblin")
     assert match is not None and match.membership_id == "p1"
-    match = _resolve_participant(roster, "sean")
+    match = _resolve_participant(roster, "blade")
     assert match is not None and match.membership_id == "p2"
     assert _resolve_participant(roster, "xq") is None  # too short for substring tier
 
@@ -1494,13 +1494,13 @@ async def test_resolve_player_falls_back_to_fireteam_after_mode_scout() -> None:
     raid_pgcr = {
         "period": "2026-06-17T20:00:00Z",
         "activityDetails": {"referenceId": 8001, "instanceId": "raid-1", "mode": 4},
-        "entries": [_entry("DeCaps", 7424, "dec", char_class="Hunter")],
+        "entries": [_entry("Duskfall", 7424, "dec", char_class="Hunter")],
     }
     fireteam_pgcr = {
         "period": "2026-06-17T22:00:00Z",
         "activityDetails": {"referenceId": 9001, "instanceId": "ft-1", "mode": 0},
         "entries": [
-            _entry("DeCaps", 7424, "dec", char_class="Hunter"),
+            _entry("Duskfall", 7424, "dec", char_class="Hunter"),
             _entry("Roach, Steed of Geralt", 7159, "roa", char_class="Hunter"),
         ],
     }

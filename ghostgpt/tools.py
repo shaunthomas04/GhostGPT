@@ -856,7 +856,7 @@ async def _pull_many(
 
 def _normalize_handle(name: str) -> str:
     """Casefold a Bungie handle and collapse separator runs (spaces, underscores,
-    hyphens) to single spaces, so "big ragga" matches "big_ragga_the_opp_stoppa"."""
+    hyphens) to single spaces, so "vault goblin" matches "vault_goblin_the_loot_hoarder"."""
     return re.sub(r"[\s_\-]+", " ", name.casefold()).strip()
 
 

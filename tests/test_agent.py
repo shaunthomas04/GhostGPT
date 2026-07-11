@@ -106,9 +106,9 @@ def test_prune_drops_unanswered_tool_call_poisoning_a_thread() -> None:
     # then a new user turn arrived. The dangling request must be dropped so OpenAI
     # doesn't reject the whole history.
     messages = [
-        HumanMessage(content="how good is decaps at raiding?"),
+        HumanMessage(content="how good is duskfall at raiding?"),
         _ai_call("raid_report"),  # no ToolMessage followed — crash mid-turn
-        HumanMessage(content="how good is decaps at raiding?"),
+        HumanMessage(content="how good is duskfall at raiding?"),
     ]
     pruned = _prune_incomplete_tool_calls(messages)
     assert pruned == [messages[0], messages[2]]
