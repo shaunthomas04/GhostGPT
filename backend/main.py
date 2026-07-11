@@ -27,11 +27,13 @@ Redis) for multi-process deployments.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import secrets
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -51,7 +53,23 @@ BUNGIE_AUTH_URL = "https://www.bungie.net/en/OAuth/Authorize"
 _STATE_COOKIE = "ghostgpt_oauth_state"
 _SPA_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
-app = FastAPI(title="ghostgpt-agent", docs_url=None, redoc_url=None)
+# Interactive API docs live under /api so they can't collide with SPA routes.
+app = FastAPI(
+    title="ghostgpt-agent",
+    docs_url="/api/docs",
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
+)
+
+# Same-origin by default (the server serves the SPA itself). A separately-hosted
+# frontend needs CORS_ORIGIN set to its origin — see .env.example.
+if settings.cors_origin:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.cors_origin],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
 
 # ── Process-wide shared state (mirrors the functions' module scope) ───────────
 # The manifest is large and slow to load, so it's loaded once, lazily — the
@@ -157,6 +175,21 @@ async def health() -> dict[str, Any]:
     return {"status": "ok", "service": "ghostgpt-agent"}
 
 
+def ask_caller_allowed(host: str, allow_private: bool) -> bool:
+    """Whether a caller address may use /api/ask (which answers as the machine
+    owner's account). Loopback always; private-range addresses only when
+    ASK_ALLOW_PRIVATE is set — needed inside Docker, where the host's own
+    requests arrive from the bridge network (pair it with a loopback-bound
+    published port so nothing non-local can connect at all)."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    return allow_private and addr.is_private
+
+
 @app.get("/api/ask")
 async def ask(request: Request, q: str, thread: str = "browser") -> Response:
     """Browser convenience for LOCAL use: type a question straight into the
@@ -167,9 +200,10 @@ async def ask(request: Request, q: str, thread: str = "browser") -> Response:
     Uses the Bungie session the CLI saved (~/.ghostgpt/tokens.json), refreshing
     it when expired — no tokens in the URL, nothing to paste. Repeated asks share
     the "browser" conversation thread (override with &thread=...), so follow-ups
-    like "how good is the second player?" work. Refuses non-localhost callers:
+    like "how good is the second player?" work. Refuses non-local callers:
     it answers as YOUR account, so it must never be exposed on a public bind."""
-    if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost"):
+    caller = request.client.host if request.client else ""
+    if not ask_caller_allowed(caller, settings.ask_allow_private):
         return PlainTextResponse("ask is local-only.", status_code=403)
 
     from ghostgpt.auth import is_token_expired, load_tokens, refresh_access_token

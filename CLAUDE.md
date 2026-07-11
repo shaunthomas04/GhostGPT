@@ -30,11 +30,25 @@ Example interactions:
 Keep this table and the README's "Feature Status" section in sync when a feature's
 state changes.
 
+### Deployment (decided 2026-07-10; backend-only image 2026-07-11)
+
+**The FastAPI app (`backend/`) is THE backend, and the ONLY thing deployed.**
+The Docker image (`Dockerfile`) is backend-only — frontends are deliberately
+separate (there will be several UIs; any of them talks to the server's HTTP
+API, cross-origin via `CORS_ORIGIN` or same-origin by volume-mounting a built
+SPA at `/app/web/dist`). No compose file: a single service is just a saved
+`docker run` — the canonical run line lives in `backend/README.md`, along with
+the whole self-hosting story (own Bungie app, TLS for OAuth, single-worker
+constraint). The Firebase Cloud Functions (`functions/`) were a development-era
+choice and are DEPRECATED — do not add features there. Both surfaces share
+their agent-access logic via `ghostgpt/agent_service.py`.
+
 ### Repo Layout Note
 
-`functions/ghostgpt/` is a byte-for-byte mirror of `ghostgpt/` (cloud-functions
-deployment). Any change under `ghostgpt/` must be copied there too — verify with
-`diff -r -x __pycache__ ghostgpt functions/ghostgpt`.
+`functions/ghostgpt/` is a byte-for-byte mirror of `ghostgpt/` (vendored for the
+deprecated cloud-functions deployment). While `functions/` still exists, keep the
+mirror in sync — `diff -r -x __pycache__ ghostgpt functions/ghostgpt` — but this
+obligation dies when `functions/` is deleted.
 
 ### Stat System (Armor 3.0 — current sandbox)
 

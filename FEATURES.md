@@ -211,20 +211,38 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done
 - [ ] Strongly-typed Pydantic graph state
 
 ## Infrastructure
-- [ ] PostgreSQL (audit trail)
-- [ ] Redis (session / cache)
-- [x] FastAPI backend — `backend/main.py` (2026-07-10): same routes/contracts/
-      error envelope as the Cloud Functions, so the web client works against
-      either. Agent access shared via `ghostgpt/agent_service.py` (shape a turn,
-      run a turn, poll a checkpointed turn, OAuth code exchange) — functions/
-      main.py now consumes the same module, so the surfaces can't drift. Serves
-      `web/dist` when built (one uvicorn process = full deployment); vite dev
-      proxies to it via `USE_LOCAL_BACKEND` in web/vite.config.ts. In-process
-      MemorySaver → single worker until a durable checkpointer lands.
+- [x] FastAPI backend — `backend/main.py` (2026-07-10): **the production
+      backend** (the Firebase functions were a dev-era choice, now DEPRECATED —
+      see CLAUDE.md "Deployment"). Same routes/contracts/error envelope as the
+      functions had; agent access shared via `ghostgpt/agent_service.py` (shape a
+      turn, run a turn, poll a checkpointed turn, OAuth code exchange). Serves
+      `web/dist` when built (one process = full deployment); `/api/docs` gives
+      self-hosters interactive API docs; `CORS_ORIGIN` env enables a separately-
+      hosted frontend; `/api/ask?q=...` answers the machine owner in plain text
+      (local callers only; `ASK_ALLOW_PRIVATE` for Docker NAT). vite dev proxies
+      to it via `USE_LOCAL_BACKEND` in web/vite.config.ts. In-process MemorySaver
+      → single worker until a durable checkpointer lands.
+- [x] Docker (2026-07-11) — BACKEND-ONLY image (`Dockerfile`, 347 MB): frontends
+      are deliberately not baked in (multiple UIs planned; serve one same-origin
+      by volume-mounting a built SPA at /app/web/dist, or cross-origin via
+      CORS_ORIGIN). No compose file — a single service is a saved `docker run`;
+      the canonical run line (loopback-bound port, --env-file at runtime — .env
+      NEVER baked in, ~/.ghostgpt mounted at /data for manifest cache + CLI
+      tokens, 2g memory) lives in backend/README.md. Smoke-tested live
+      2026-07-11 with that exact line: health/docs 200, root 404 (headless ✓),
+      real agent turns via /api/ask, `.env` confirmed absent from the image.
 - [~] React + TypeScript frontend — `web/` (Vite + React + three.js): Ghost scene,
       chat dialog, and a lookup card per payload kind (scouting reports, weekly
       report). Still to come: inventory/build panels (see README "Web UI vision").
-- [ ] Docker / Docker Compose
+- [ ] Durable checkpointer (Postgres/Redis/other) — the ONE piece needed before
+      multi-worker/multi-instance: conversation memory + poll recovery are
+      in-process today. Deferred until scaling matters.
+- [ ] PostgreSQL (audit trail, analytics) — DEFERRED (decision 2026-07-10): the
+      JSONL audit log is sufficient at single-user scale; revisit when GhostGPT
+      serves multiple users and audit/analytics need queries.
+- [ ] Redis (cross-request report cache) — DEFERRED (decision 2026-07-10): the
+      only near-term want is web-session report caching, which an in-process TTL
+      cache can cover; revisit alongside the durable checkpointer.
 
 ---
 

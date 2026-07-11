@@ -1,14 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The app only ever calls same-origin paths (/api/*, /auth/*). In production
-// Firebase Hosting rewrites map those to the Cloud Functions, so the real
-// function URLs never appear in the client. In local dev there's no hosting
-// layer, so we proxy those paths — either to the deployed Hosting site, or
-// (flip USE_LOCAL_BACKEND) to the local FastAPI backend:
+// The app only ever calls same-origin paths (/api/*, /auth/*), so whatever
+// serves those paths is its backend. In dev we proxy them to the local FastAPI
+// backend (the production path):
 //   uvicorn backend.main:app --reload   # from the repo root
-// Dev-only — vite.config is never shipped to the browser.
-const USE_LOCAL_BACKEND = false;
+// Flip USE_LOCAL_BACKEND off to proxy to a deployed site instead (e.g. the
+// legacy Firebase hosting). Dev-only — vite.config is never shipped.
+const USE_LOCAL_BACKEND = true;
 const HOSTING_ORIGIN = "https://ghostgpt-agent.web.app";
 const TARGET = USE_LOCAL_BACKEND ? "http://127.0.0.1:8000" : HOSTING_ORIGIN;
 

@@ -1,0 +1,25 @@
+# Secrets — NEVER baked into the image; compose injects .env at runtime.
+.env
+
+# Version control / editor / CI noise
+.git
+.claude
+.firebase
+.pytest_cache
+**/__pycache__
+
+# Virtualenvs
+.venv
+venv
+functions/venv
+
+# Not part of the container (backend-only image — frontends live elsewhere)
+web
+functions
+tests
+scripts
+screenshots
+*.md
+firebase.json
+.firebaserc
+diagnose_trials.py

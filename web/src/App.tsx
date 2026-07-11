@@ -139,7 +139,7 @@ export default function App() {
           <div className="nameplate center">
             <div className="plate-bar" />
             <h1>GhostGPT</h1>
-            <p>Your Destiny 2 companion. Connect your Bungie account to begin.</p>
+            <p>Your Destiny 2 companion. Connect Bungie account to begin.</p>
           </div>
           {notice && <div className="notice">{notice}</div>}
           <button className="option connect" onClick={connectBungie}>
@@ -151,7 +151,6 @@ export default function App() {
               Local dev — skip auth
             </button>
           )}
-          <span className="fineprint">Read-only until you ask me to move something.</span>
         </div>
       </div>
     );
