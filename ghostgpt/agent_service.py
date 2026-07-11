@@ -1,0 +1,157 @@
+"""Framework-agnostic glue between an HTTP surface and the GhostGPT agent.
+
+Two HTTP frontends expose the SAME contract — the Firebase Cloud Function
+(functions/main.py) and the FastAPI app (backend/main.py):
+
+    POST /api/chat   {message, thread_id, access_token, membership_type,
+                      membership_id}            -> {reply, tool_calls, lookups}
+    POST /api/chat   {poll: true, message, thread_id}
+                      -> {status: done|pending|unknown, ...reply fields}
+
+This module owns the shared pieces so the two can't drift: shaping a turn's
+messages into the JSON the web client renders, running one agent turn against a
+per-request BungieService, reading a thread's checkpointed state back out for
+post-timeout result recovery, and the Bungie OAuth code exchange. The HTTP
+layers own only transport concerns (routing, status codes, cookies).
+"""
+
+from typing import Any
+
+import httpx
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+
+from ghostgpt.agent import create_agent, lookup_payloads
+from ghostgpt.bungie_service import BungieService
+from ghostgpt.config import settings
+from ghostgpt.inventory import SessionContext
+from ghostgpt.manifest import ManifestService
+from ghostgpt.tools import create_tools
+
+BUNGIE_TOKEN_URL = "https://www.bungie.net/platform/app/oauth/token/"
+
+
+def shape_result(messages: list[Any]) -> dict[str, Any]:
+    """Turn a turn's message list into the JSON the frontend renders."""
+    reply = ""
+    tool_calls: list[str] = []
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            if msg.tool_calls:
+                tool_calls.extend(tc["name"] for tc in msg.tool_calls)
+            if msg.content:
+                reply = str(msg.content)
+
+    # Activity-lookup turns carry structured payload(s) the UI renders as cards,
+    # alongside the assistant's natural-language take. When a lookup ran the card is
+    # the primary answer, so an empty narration is fine — don't force "(no response)".
+    lookups = lookup_payloads(messages)
+    if not reply:
+        reply = "" if lookups else "(no response)"
+
+    return {"reply": reply, "tool_calls": tool_calls, "lookups": lookups}
+
+
+async def run_turn(
+    manifest: ManifestService,
+    checkpointer: BaseCheckpointSaver,
+    *,
+    message: str,
+    thread_id: str,
+    access_token: str,
+    membership_type: int,
+    membership_id: str,
+) -> dict[str, Any]:
+    """Run a single agent turn and return Ghost's reply plus any tools it used.
+    The BungieService is per-request (the caller's token); the manifest and the
+    checkpointer are the process-wide shared pieces."""
+    async with BungieService(access_token, settings.bungie_api_key) as service:
+        ctx = SessionContext(
+            service=service,
+            manifest=manifest,
+            membership_type=membership_type,
+            membership_id=membership_id,
+        )
+        tools = create_tools(ctx)
+        agent = create_agent(tools, checkpointer=checkpointer)
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+
+        result = await agent.ainvoke(
+            {"messages": [HumanMessage(content=message)]}, config
+        )
+
+    return shape_result(result["messages"])
+
+
+def poll_snapshot(
+    checkpointer: BaseCheckpointSaver, thread_id: str, message: str
+) -> dict[str, Any]:
+    """The state of a thread's LATEST turn without running anything, for result
+    recovery after a proxy timeout: the proxy cuts the response, but the server
+    keeps running and checkpoints the finished turn — so the frontend polls this
+    until the answer is ready.
+
+    Returns status "done" (+ the shaped reply), "pending" (turn still running),
+    or "unknown" (this process has no memory of the thread — cold start or a
+    different instance; MemorySaver is per-process)."""
+    checkpoint = checkpointer.get({"configurable": {"thread_id": thread_id}})
+    if checkpoint is None:
+        return {"status": "unknown"}
+    messages = (checkpoint.get("channel_values") or {}).get("messages") or []
+    human_indices = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    if not human_indices:
+        return {"status": "unknown"}
+    last_human = human_indices[-1]
+    # Only report the turn the caller is waiting on — if the latest checkpointed
+    # human message isn't theirs, their turn hasn't been checkpointed yet.
+    if str(messages[last_human].content) != message:
+        return {"status": "pending"}
+    turn = messages[last_human:]
+    last = turn[-1]
+    # A finished turn ends with an assistant message that requests no tools
+    # (either the final answer, or the narration that follows a lookup).
+    if isinstance(last, AIMessage) and not getattr(last, "tool_calls", None):
+        return {"status": "done", **shape_result(turn)}
+    return {"status": "pending"}
+
+
+async def exchange_code(code: str) -> dict[str, Any]:
+    """Exchange a Bungie OAuth auth code for tokens and resolve the Destiny
+    membership — the server-side half of the web login (the client never sees
+    the client id/secret)."""
+    async with httpx.AsyncClient() as client:
+        r = await client.post(
+            BUNGIE_TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": settings.bungie_client_id,
+                "client_secret": settings.bungie_client_secret,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        r.raise_for_status()
+        token_data = r.json()
+
+    access_token = token_data["access_token"]
+    async with BungieService(access_token, settings.bungie_api_key) as service:
+        memberships = await service.get_memberships()
+
+    all_memberships = memberships.get("destinyMemberships", [])
+    primary_id = memberships.get("primaryMembershipId")
+    membership = None
+    if primary_id:
+        membership = next(
+            (m for m in all_memberships if m["membershipId"] == primary_id), None
+        )
+    if not membership and all_memberships:
+        membership = all_memberships[0]
+    if not membership:
+        raise RuntimeError("No Destiny 2 membership found on this account.")
+
+    return {
+        "access_token": access_token,
+        "membership_type": membership["membershipType"],
+        "membership_id": membership["membershipId"],
+        "display_name": membership.get("bungieGlobalDisplayName", "Guardian"),
+    }
