@@ -299,6 +299,10 @@ def _format_equipped(
         f"Optimized your {class_name.title()} stats (kept {locked_name} equipped), "
         "equipped the best set, and carried over your mods and look.",
         f"Target stats: {stat_str} (total {build.stats.total()}).",
+        # The engine only sees armor — subclass configuration is invisible to it.
+        "Note: these numbers count armor, mods, and masterworks only — subclass "
+        "aspects and fragments that modify stats aren't factored in, so in-game "
+        "totals can differ.",
     ]
     if set_summary:
         lines.append(set_summary)

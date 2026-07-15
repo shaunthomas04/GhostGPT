@@ -11,6 +11,7 @@ Routes (mirroring firebase.json's hosting rewrites):
     GET  /api/health     liveness probe
     GET  /auth/login     start Bungie OAuth (CSRF state cookie)
     GET  /auth/callback  finish OAuth, hand tokens to the SPA
+    POST /auth/refresh   trade a refresh token for a fresh auth payload
     /*                   the built SPA (web/dist), when present
 
 Run from the repo root (so the `ghostgpt` package imports):
@@ -44,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import BaseModel
 
-from ghostgpt.agent_service import exchange_code, poll_snapshot, run_turn
+from ghostgpt.agent_service import exchange_code, poll_snapshot, refresh_tokens, run_turn
 from ghostgpt.bungie_service import BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.manifest import ManifestService
@@ -348,19 +349,39 @@ async def auth_callback(request: Request) -> Response:
         resp.delete_cookie(_STATE_COOKIE)
         return resp
 
-    # Same-origin frontend (served by this server): stash in sessionStorage.
+    # Same-origin frontend (served by this server): stash in localStorage so the
+    # session survives closed tabs — Disconnect (or a failed refresh) clears it.
     # Double json.dumps -> a safely-escaped JS string literal.
     js_literal = jsonmod.dumps(jsonmod.dumps(payload))
     html = (
         "<!doctype html><meta charset=utf-8><title>Connecting…</title>"
         "<body style='background:#0a0b0d;color:#e7e9ee;font:15px system-ui;"
         "display:grid;place-items:center;height:100vh'>Connecting…"
-        f"<script>sessionStorage.setItem('ghostgpt_auth',{js_literal});"
+        f"<script>localStorage.setItem('ghostgpt_auth',{js_literal});"
         "location.replace('/');</script>"
     )
     resp = HTMLResponse(html)
     resp.delete_cookie(_STATE_COOKIE)
     return resp
+
+
+@app.post("/auth/refresh")
+async def auth_refresh(request: Request) -> Response:
+    """Trade a Bungie refresh token for a fresh auth payload, so a returning
+    visitor skips the login redirect. 401 when the token is expired/revoked —
+    the client falls back to a normal login."""
+    body = await request.json()
+    token = body.get("refresh_token") if isinstance(body, dict) else None
+    if not token or not isinstance(token, str):
+        return JSONResponse({"error": "refresh_token required."}, status_code=400)
+    try:
+        payload = await refresh_tokens(token)
+    except Exception:
+        return JSONResponse(
+            {"error": "Refresh rejected — reconnect your Bungie account."},
+            status_code=401,
+        )
+    return JSONResponse(payload)
 
 
 # ── SPA ───────────────────────────────────────────────────────────────────────

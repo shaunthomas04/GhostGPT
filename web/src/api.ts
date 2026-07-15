@@ -1,5 +1,5 @@
-import { getAuth, isDevAuth } from "./auth";
-import { API_BASE } from "./config";
+import { ensureFreshAuth, isDevAuth } from "./auth";
+import { CHAT_IS_DIRECT, CHAT_URL } from "./config";
 import type { ChatResponse } from "./types";
 
 // Thrown when the Bungie session is gone — the UI bounces back to the connect
@@ -10,20 +10,24 @@ export class AgentError extends Error {}
 // the caller should poll for the finished result instead of showing an error.
 export class TimeoutError extends AgentError {}
 
-// Just over Firebase Hosting's ~60s proxy limit, so we surface a friendly
-// timeout instead of the browser hanging or a raw 503.
-const REQUEST_TIMEOUT_MS = 70_000;
+// Through the Hosting rewrite: just over its ~60s proxy limit, so we surface a
+// friendly timeout instead of the browser hanging or a raw 503. Direct to the
+// function there is no proxy cap — allow 10 minutes, with poll recovery as the
+// safety net for anything longer.
+const REQUEST_TIMEOUT_MS = CHAT_IS_DIRECT ? 600_000 : 70_000;
 
 interface ErrorBody {
   error?: string;
   code?: string;
 }
 
-// Calls the agent through a same-origin path. Firebase Hosting rewrites /api/chat
-// to the Cloud Function, so the real endpoint URL is never exposed here.
+// Calls the agent at CHAT_URL — either the same-origin /api/chat path (Hosting
+// rewrite / FastAPI) or, when VITE_CHAT_URL is set, the Cloud Function directly.
 export async function sendMessage(message: string, threadId: string): Promise<ChatResponse> {
-  const auth = getAuth();
-  if (!auth) throw new AuthExpiredError("Not connected to Bungie.");
+  // Refreshes the Bungie token first when it's about to expire, so long-lived
+  // sessions never send a dead token.
+  const auth = await ensureFreshAuth();
+  if (!auth) throw new AuthExpiredError("Your Bungie session expired — reconnect to keep going.");
 
   // Local dev (vite dev only): answer from canned samples — no backend, no auth.
   if (isDevAuth(auth)) {
@@ -36,7 +40,7 @@ export async function sendMessage(message: string, threadId: string): Promise<Ch
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/chat`, {
+    res = await fetch(CHAT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -79,8 +83,8 @@ export async function sendMessage(message: string, threadId: string): Promise<Ch
     throw new AgentError(body.error || "Bungie is rate-limiting us. Give it a few seconds and try again.");
   }
   if (res.status === 503 || res.status === 504) {
-    // Firebase Hosting's proxy caps responses at ~60s; the function keeps
-    // working (up to 5 minutes) — the result is recoverable by polling.
+    // A proxy gave up before the function finished; the function keeps
+    // working — the result is recoverable by polling.
     throw new TimeoutError("The proxy gave up before Ghost finished.");
   }
   throw new AgentError(body.error || `Request failed (${res.status}).`);
@@ -94,7 +98,9 @@ export type PollOutcome =
  * proxy — no tokens needed; nothing is re-run. */
 export async function pollResult(message: string, threadId: string): Promise<PollOutcome> {
   try {
-    const res = await fetch(`${API_BASE}/api/chat`, {
+    // Must hit the SAME endpoint as sendMessage — the checkpoint lives in that
+    // function's in-process memory.
+    const res = await fetch(CHAT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ poll: true, message, thread_id: threadId }),

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { AgentError, AuthExpiredError, TimeoutError, pollResult, sendMessage } from "./api";
 import {
   DEV_LOGIN_AVAILABLE,
@@ -6,6 +6,7 @@ import {
   connectBungie,
   enterDevMode,
   enterLocalSession,
+  ensureFreshAuth,
   getAuth,
   isDevAuth,
 } from "./auth";
@@ -24,11 +25,15 @@ function threadId(): string {
   return id;
 }
 
+// One starter per completed feature: item search, transfers, god-roll lookup,
+// stat optimization, the weekly report, and player scouting.
 const SUGGESTIONS = [
   "Where is my Fatebringer?",
-  "Show my exotic hand cannons",
   "Move Gjallarhorn to my Titan",
-  "Optimize my stats for 100 health",
+  "What's the god roll for Fatebringer?",
+  "Optimize my stats for 100 health and 100 grenade",
+  "What's featured this week?",
+  "How good was my last fireteam?",
 ];
 
 // Local-dev gallery starters — each previews a different card kind (devMock.ts).
@@ -37,6 +42,12 @@ const SUGGESTIONS_DEV = ["weekly", "raid", "nightfall", "multi"];
 export default function App() {
   const [auth, setAuth] = useState<BungieAuth | null>(() => getAuth());
   const [notice, setNotice] = useState("");
+
+  // Returning visitor: silently refresh a stored session that's near expiry, or
+  // drop to the connect gate if the refresh token itself is dead.
+  useEffect(() => {
+    void ensureFreshAuth().then(setAuth);
+  }, []);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);

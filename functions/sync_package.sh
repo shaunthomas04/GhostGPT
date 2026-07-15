@@ -23,4 +23,20 @@ rsync -a \
   --exclude '.pytest_cache' \
   "$SRC/" "$DEST/"
 
+# Refresh the manifest cache seed from this machine's parsed-manifest cache, so
+# a function cold start reads it locally instead of re-downloading Bungie's raw
+# tables (~150 MB). The cache files are named by manifest version and the
+# runtime version-checks them, so a stale seed only means a re-download — never
+# stale data. Only the cache families the current code reads are shipped.
+CACHE="$HOME/.ghostgpt/manifest"
+SEED="$SCRIPT_DIR/manifest_seed"
+if [[ -d "$CACHE" ]]; then
+  mkdir -p "$SEED"
+  rm -f "$SEED"/*.json
+  for pattern in 'items3-*.json' 'activitymodes4-*.json' 'modifierdefs-*.json' 'equipsets2-*.json'; do
+    cp -f "$CACHE"/$pattern "$SEED"/ 2>/dev/null || true
+  done
+  echo "Manifest seed refreshed ($(ls -1 "$SEED" | wc -l) files)."
+fi
+
 echo "Done."

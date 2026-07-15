@@ -2,8 +2,9 @@
 venv/
 .venv/
 
-# Vendored at deploy time by sync_package.sh — not source of truth
+# Vendored/generated at deploy time by sync_package.sh — not source of truth
 ghostgpt/
+manifest_seed/
 
 __pycache__/
 *.pyc

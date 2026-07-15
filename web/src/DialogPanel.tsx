@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import LookupCard from "./LookupCard";
 import type { ChatMessage } from "./types";
 
@@ -13,6 +15,23 @@ interface Props {
   suggestions: string[];
   onInput: (value: string) => void;
   onSend: (text: string) => void;
+}
+
+/** Ghost's prose, rendered as Markdown (bold, lists, headings, links) in the
+ * dialog voice. Links open in a new tab — light.gg god rolls, mostly. */
+function GhostProse({ text }: { text: string }) {
+  return (
+    <div className="line ghost md">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function Diamond() {
@@ -73,14 +92,16 @@ export default function DialogPanel({ messages, busy, input, suggestions, onInpu
           ) : (
             <div key={m.id} className="turn">
               {m.lookups?.map((lk, i) => <LookupCard key={i} data={lk} />)}
-              {m.text && <p className={`line ghost${m.error ? " error" : ""}`}>{m.text}</p>}
+              {m.text &&
+                (m.error ? (
+                  <p className="line ghost error">{m.text}</p>
+                ) : (
+                  <GhostProse text={m.text} />
+                ))}
               {m.error && m.retry && (
                 <button className="retry" onClick={() => onSend(m.retry!)} disabled={busy}>
                   ↻ Try again
                 </button>
-              )}
-              {!m.error && m.tools && m.tools.length > 0 && (
-                <div className="trace">· {Array.from(new Set(m.tools)).join(" · ")}</div>
               )}
             </div>
           ),
