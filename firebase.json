@@ -28,6 +28,7 @@
       { "source": "/api/health", "function": { "functionId": "health", "region": "us-central1" } },
       { "source": "/auth/login", "function": { "functionId": "authlogin", "region": "us-central1" } },
       { "source": "/auth/callback", "function": { "functionId": "authcallback", "region": "us-central1" } },
+      { "source": "/auth/refresh", "function": { "functionId": "authrefresh", "region": "us-central1" } },
       { "source": "**", "destination": "/index.html" }
     ]
   }

@@ -176,6 +176,14 @@ Notes:
 - Full details: [web/README.md](web/README.md) (frontend side) and
   [backend/README.md](backend/README.md) (server side).
 
+### 3D. Or: host everything on Firebase (managed, optional)
+
+Instead of running the Docker server (3B) and hosting the frontend yourself
+(3C/4), you can deploy the whole stack to Firebase — the web app on Firebase
+Hosting and the backend as Cloud Functions. It scales to zero and light
+personal use fits the free tier. Full setup guide:
+**[functions/README.md](functions/README.md)**.
+
 ### 4. Making the frontend and backend talk to each other
 
 Three complete, working pairings. In every one of them, the flow is the same:

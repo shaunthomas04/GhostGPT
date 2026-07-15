@@ -3,8 +3,12 @@ import type { BungieAuth } from "./types";
 
 const AUTH_KEY = "ghostgpt_auth";
 
+function saveAuth(auth: BungieAuth): void {
+  localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+}
+
 // Cross-origin login handoff: when the BACKEND is on another origin (see
-// config.ts), its /auth/callback can't write our sessionStorage — instead it
+// config.ts), its /auth/callback can't write our localStorage — instead it
 // redirects here with the auth payload in the URL FRAGMENT (never sent to any
 // server, never logged). Adopt it, then scrub it from the address bar/history.
 function adoptAuthFromHash(): void {
@@ -13,7 +17,7 @@ function adoptAuthFromHash(): void {
   try {
     const payload = JSON.parse(decodeURIComponent(match[1])) as BungieAuth;
     if (payload.access_token) {
-      sessionStorage.setItem(AUTH_KEY, JSON.stringify(payload));
+      saveAuth(payload);
     }
   } catch {
     // malformed fragment — ignore it, but still scrub it below
@@ -21,11 +25,18 @@ function adoptAuthFromHash(): void {
   history.replaceState(null, "", window.location.pathname + window.location.search);
 }
 
-// The auth payload is written to sessionStorage by the /auth/callback page
+// The auth payload is written to localStorage by the /auth/callback page
 // (same-origin backend) or arrives in the URL fragment (cross-origin backend).
+// localStorage so the session survives closed tabs; Disconnect (or a failed
+// refresh) clears it. Pre-persistence sessions in sessionStorage are migrated.
 export function getAuth(): BungieAuth | null {
   adoptAuthFromHash();
-  const raw = sessionStorage.getItem(AUTH_KEY);
+  const legacy = sessionStorage.getItem(AUTH_KEY);
+  if (legacy && !localStorage.getItem(AUTH_KEY)) {
+    localStorage.setItem(AUTH_KEY, legacy);
+  }
+  if (legacy) sessionStorage.removeItem(AUTH_KEY);
+  const raw = localStorage.getItem(AUTH_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as BungieAuth;
@@ -36,7 +47,58 @@ export function getAuth(): BungieAuth | null {
 }
 
 export function clearAuth(): void {
+  localStorage.removeItem(AUTH_KEY);
   sessionStorage.removeItem(AUTH_KEY);
+}
+
+/** Seconds of headroom: refresh when the access token is this close to dying. */
+const REFRESH_MARGIN_S = 120;
+
+// One refresh in flight at a time — concurrent callers share its result.
+let refreshing: Promise<BungieAuth | null> | null = null;
+
+/** The stored auth, refreshed via the backend when it's about to expire.
+ * Returns null when there's no session or the refresh was rejected (the
+ * stored auth is cleared — the caller should show the connect gate). */
+export async function ensureFreshAuth(): Promise<BungieAuth | null> {
+  const auth = getAuth();
+  if (!auth) return null;
+  // Dev payloads and pre-persistence payloads have no expiry — use as-is.
+  if (isDevAuth(auth) || !auth.expires_at) return auth;
+  if (auth.expires_at - Date.now() / 1000 > REFRESH_MARGIN_S) return auth;
+  if (!auth.refresh_token) {
+    // Public-client Bungie app: no refresh possible, the session is over.
+    clearAuth();
+    return null;
+  }
+  refreshing ??= (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: auth.refresh_token }),
+      });
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 401) {
+          // Expired/revoked refresh token → back to the connect gate.
+          clearAuth();
+          return null;
+        }
+        // Transient server trouble (5xx): hand back the stale auth — the API
+        // call will surface auth_expired if it truly is dead.
+        return auth;
+      }
+      const fresh = (await res.json()) as BungieAuth;
+      if (!fresh.access_token) return auth;
+      saveAuth(fresh);
+      return fresh;
+    } catch {
+      return auth; // network hiccup — keep the session, retry next call
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
 }
 
 // Kick off Bungie OAuth on the backend (same-origin by default; API_BASE when
@@ -73,7 +135,7 @@ export function enterDevMode(): BungieAuth {
     membership_id: "0",
     display_name: "Dev Guardian",
   };
-  sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  saveAuth(auth);
   return auth;
 }
 
@@ -87,7 +149,7 @@ export async function enterLocalSession(): Promise<BungieAuth | null> {
     if (!res.ok) return null;
     const auth = (await res.json()) as BungieAuth;
     if (!auth.access_token) return null;
-    sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+    saveAuth(auth);
     return auth;
   } catch {
     return null;

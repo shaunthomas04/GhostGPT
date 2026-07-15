@@ -184,16 +184,15 @@ def poll_snapshot(
     return {"status": "pending"}
 
 
-async def exchange_code(code: str) -> dict[str, Any]:
-    """Exchange a Bungie OAuth auth code for tokens and resolve the Destiny
-    membership — the server-side half of the web login (the client never sees
-    the client id/secret)."""
+async def _auth_payload_from_grant(grant: dict[str, str]) -> dict[str, Any]:
+    """Run one Bungie OAuth token grant and shape the auth payload the SPA keeps:
+    tokens (with absolute expiry times, so the client needs no clock math beyond
+    a comparison) plus the resolved Destiny membership."""
     async with httpx.AsyncClient() as client:
         r = await client.post(
             BUNGIE_TOKEN_URL,
             data={
-                "grant_type": "authorization_code",
-                "code": code,
+                **grant,
                 "client_id": settings.bungie_client_id,
                 "client_secret": settings.bungie_client_secret,
             },
@@ -218,9 +217,38 @@ async def exchange_code(code: str) -> dict[str, Any]:
     if not membership:
         raise RuntimeError("No Destiny 2 membership found on this account.")
 
-    return {
+    now = int(time.time())
+    payload: dict[str, Any] = {
         "access_token": access_token,
         "membership_type": membership["membershipType"],
         "membership_id": membership["membershipId"],
         "display_name": membership.get("bungieGlobalDisplayName", "Guardian"),
+        # 60s of skew so the client refreshes before Bungie actually rejects.
+        "expires_at": now + int(token_data.get("expires_in", 3600)) - 60,
     }
+    # Only confidential Bungie apps get refresh tokens; without one the client
+    # simply falls back to a fresh login when the access token expires.
+    if token_data.get("refresh_token"):
+        payload["refresh_token"] = token_data["refresh_token"]
+        payload["refresh_expires_at"] = now + int(
+            token_data.get("refresh_expires_in", 7_776_000)
+        )
+    return payload
+
+
+async def exchange_code(code: str) -> dict[str, Any]:
+    """Exchange a Bungie OAuth auth code for tokens and resolve the Destiny
+    membership — the server-side half of the web login (the client never sees
+    the client id/secret)."""
+    return await _auth_payload_from_grant(
+        {"grant_type": "authorization_code", "code": code}
+    )
+
+
+async def refresh_tokens(refresh_token: str) -> dict[str, Any]:
+    """Trade a Bungie refresh token for a fresh auth payload — lets a returning
+    visitor skip the login redirect until the refresh token itself expires
+    (~90 days) or is revoked. Raises on a rejected/expired refresh token."""
+    return await _auth_payload_from_grant(
+        {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    )

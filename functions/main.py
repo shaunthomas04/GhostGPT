@@ -33,6 +33,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+from pathlib import Path
 from typing import Any
 
 # OPENAI_API_KEY and BUNGIE_API_KEY are provided by Firebase Secret Manager and
@@ -51,7 +53,7 @@ import secrets as secretsmod
 from firebase_functions import https_fn, options
 from langgraph.checkpoint.memory import MemorySaver
 
-from ghostgpt.agent_service import exchange_code, poll_snapshot, run_turn
+from ghostgpt.agent_service import exchange_code, poll_snapshot, refresh_tokens, run_turn
 from ghostgpt.bungie_service import BungieAPIError
 from ghostgpt.config import settings
 from ghostgpt.manifest import ManifestService
@@ -70,6 +72,23 @@ _checkpointer = MemorySaver()
 # Secrets are surfaced as environment variables, which pydantic-settings reads
 # automatically in ghostgpt.config.Settings.
 _SECRETS = ["OPENAI_API_KEY", "BUNGIE_API_KEY"]
+
+
+def _seed_manifest_cache(cache_dir: Path) -> None:
+    """Copy the bundled parsed-manifest seed (manifest_seed/, refreshed by
+    sync_package.sh at deploy) into the instance's writable cache dir, so a cold
+    start reads ~3.5 MB locally instead of downloading and parsing Bungie's raw
+    tables (~150 MB, minutes). Cache files are named by manifest version and
+    ManifestService version-checks against Bungie before using them, so a seed
+    older than the live manifest is simply ignored — never stale data."""
+    seed_dir = Path(__file__).parent / "manifest_seed"
+    if not seed_dir.is_dir():
+        return
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for seed in seed_dir.glob("*.json"):
+        target = cache_dir / seed.name
+        if not target.exists():
+            shutil.copyfile(seed, target)
 
 
 def _error(message: str, code: str, status: int) -> https_fn.Response:
@@ -91,9 +110,9 @@ async def _get_manifest() -> ManifestService:
     if _manifest is None:
         async with _manifest_lock:
             if _manifest is None:
-                manifest = ManifestService(
-                    settings.bungie_api_key, settings.ghostgpt_home / "manifest"
-                )
+                cache_dir = settings.ghostgpt_home / "manifest"
+                _seed_manifest_cache(cache_dir)
+                manifest = ManifestService(settings.bungie_api_key, cache_dir)
                 await manifest.load()
                 _manifest = manifest
     return _manifest
@@ -128,7 +147,13 @@ async def _serve_turn(
     # The Destiny manifest (~150 MB, 36k items) is parsed into memory and peaks
     # over 1 GB, so 2 GB is needed to avoid OOM kills.
     memory=options.MemoryOption.GB_2,
-    timeout_sec=300,
+    # Gen2 HTTP max. Only reachable when the frontend calls this function's
+    # run.app URL directly (VITE_CHAT_URL) — the Firebase Hosting rewrite cuts
+    # every response at ~60s regardless of this value.
+    timeout_sec=3600,
+    # Direct (cross-origin) calls need CORS; auth rides in the JSON body, never
+    # cookies, so a wildcard origin exposes nothing a caller doesn't already hold.
+    cors=options.CorsOptions(cors_origins="*", cors_methods=["post"]),
     # Cap fan-out so a burst (or abuse) can't spin up unbounded instances and
     # run up OpenAI/compute spend.
     max_instances=3,
@@ -284,17 +309,43 @@ def authcallback(req: https_fn.Request) -> https_fn.Response:
     except Exception as exc:
         return https_fn.Response(f"Bungie auth failed: {exc or type(exc).__name__}", status=502)
 
+    # localStorage (not sessionStorage) so the session survives closed tabs —
+    # Disconnect (or a failed refresh) clears it.
     # Double json.dumps -> a safely-escaped JS string literal.
     js_literal = json.dumps(json.dumps(payload))
     html = (
         "<!doctype html><meta charset=utf-8><title>Connecting…</title>"
         "<body style='background:#0a0b0d;color:#e7e9ee;font:15px system-ui;"
         "display:grid;place-items:center;height:100vh'>Connecting…"
-        f"<script>sessionStorage.setItem('ghostgpt_auth',{js_literal});"
+        f"<script>localStorage.setItem('ghostgpt_auth',{js_literal});"
         "location.replace('/');</script>"
     )
     resp = https_fn.Response(html, status=200, mimetype="text/html")
     resp.headers["Cache-Control"] = "private, no-store"
     # Clear the state cookie now that it's been used.
     resp.headers["Set-Cookie"] = f"{_STATE_COOKIE}=; Path=/; Max-Age=0"
+    return resp
+
+
+@https_fn.on_request(secrets=_OAUTH_SECRETS)
+def authrefresh(req: https_fn.Request) -> https_fn.Response:
+    """Trade a Bungie refresh token for a fresh auth payload, so a returning
+    visitor skips the login redirect. 401 when the token is expired/revoked —
+    the client falls back to a normal login."""
+    if req.method != "POST":
+        return _error("Use POST.", "method", 405)
+    body = req.get_json(silent=True) or {}
+    token = body.get("refresh_token")
+    if not token or not isinstance(token, str):
+        return _error("refresh_token required.", "bad_request", 400)
+    try:
+        payload = asyncio.run(refresh_tokens(token))
+    except Exception:
+        return _error(
+            "Refresh rejected — reconnect your Bungie account.", "auth_expired", 401
+        )
+    resp = https_fn.Response(
+        json.dumps(payload), status=200, mimetype="application/json"
+    )
+    resp.headers["Cache-Control"] = "private, no-store"
     return resp

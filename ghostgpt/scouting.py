@@ -166,7 +166,7 @@ TRIALS_EXCELLENT = "Excellent"
 # across eras, each a CUMULATIVE counter for a distinct, non-overlapping date range.
 # Summing them gives a true all-time flawless total. The weekly/episodic-scoped
 # variants ("...this week", "...this Episode") are deliberately excluded so we never
-# double-count. Verified against live profiles via diagnose_trials.py.
+# double-count. Verified against live profiles via scripts/diagnose_trials.py.
 TRIALS_FLAWLESS_METRICS: tuple[int, ...] = (
     2590760275,  # "Flawless Tickets" — Trials of the Nine (Season 1+)
     1765255052,  # "Flawless Tickets" — Trials of Osiris (Season 10 → Episode 2)

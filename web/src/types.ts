@@ -3,6 +3,13 @@ export interface BungieAuth {
   membership_type: number;
   membership_id: string;
   display_name?: string;
+  /** Epoch seconds when access_token dies (server pre-shaves 60s of skew).
+   * Absent on old/dev payloads — treated as never-expiring. */
+  expires_at?: number;
+  /** Long-lived (~90 days) token traded via /auth/refresh for a fresh payload.
+   * Absent when the Bungie app is a public client — expiry then means re-login. */
+  refresh_token?: string;
+  refresh_expires_at?: number;
 }
 
 export interface ChatResponse {

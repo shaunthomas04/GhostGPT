@@ -2,7 +2,7 @@
 range), and value — so we can pick the per-era metrics that sum to all-time flawless
 without double-counting. Run on an account that HAS gone flawless across seasons.
 
-Usage:  python diagnose_trials.py "SomeFlawlessPlayer#1234"
+Usage:  python -m scripts.diagnose_trials "SomeFlawlessPlayer#1234"
 """
 
 import asyncio
