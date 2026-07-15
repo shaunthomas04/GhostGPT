@@ -1,79 +1,111 @@
-# GhostGPT — Firebase Functions
+# GhostGPT — Firebase hosting (optional)
 
-HTTP endpoints that expose the GhostGPT LangGraph agent (`ghostgpt.agent`) so a
-web/mobile client can talk to Ghost without the terminal REPL.
+A fully-managed alternative way to host GhostGPT: the web app on **Firebase
+Hosting** and the backend as **Cloud Functions (gen2)**. The primary
+self-hosting path is the Docker container (see `backend/README.md`) — use this
+path if you'd rather not run a server. It deploys in minutes, scales to zero,
+and light personal use sits inside the free tier.
 
-## Endpoints
+Both backends share their agent logic via `ghostgpt/agent_service.py`, so the
+two deployments behave identically.
 
-| Function | Method | Purpose |
+## What gets deployed
+
+| Function | Route (via Hosting) | Purpose |
 |---|---|---|
-| `chat`   | POST   | One conversational turn with the agent. |
-| `health` | GET    | Liveness probe (no Bungie/LLM calls). |
+| `chat` | `/api/chat`* | One conversational turn with the agent (also `{"poll": true}` result recovery). |
+| `health` | `/api/health` | Liveness probe (no Bungie/LLM calls). |
+| `authlogin` | `/auth/login` | Starts Bungie OAuth (CSRF state cookie). |
+| `authcallback` | `/auth/callback` | Finishes OAuth, hands tokens to the SPA (localStorage). |
+| `authrefresh` | `/auth/refresh` | Trades a refresh token for a fresh auth payload (persistent login). |
 
-### `chat` request
+\* The deployed frontend does **not** call `/api/chat` through Hosting — it
+POSTs to the `chat` function's own `run.app` URL (`VITE_CHAT_URL`, step 6),
+because Firebase Hosting cuts rewritten responses at a hard ~60 s while agent
+turns can run minutes. `chat` itself runs with 2 GB memory, a 3600 s timeout,
+and CORS enabled (auth rides in the request body, never cookies).
 
-```jsonc
-{
-  "message": "where is my Fatebringer?",
-  "thread_id": "user-1234",          // optional; enables conversation memory
-  "access_token": "<bungie oauth access token>",
-  "membership_type": 3,
-  "membership_id": "4611686018..."
-}
-```
+## Prerequisites
 
-### `chat` response
+- Firebase CLI (`npm i -g firebase-tools`), logged in (`firebase login`)
+- A Firebase project on the **Blaze** plan (functions + secrets require
+  billing; the function scales to zero, so an idle deployment costs ~$0)
+- Python 3.12 and Node 20+ locally (predeploy + frontend build)
+- Your own [Bungie application](https://www.bungie.net/en/Application) and an
+  OpenAI API key
 
-```json
-{ "reply": "It's on your Hunter, Guardian.", "tool_calls": ["find_item"] }
-```
+## Setup
 
-## Auth model
+1. **Pick your project**
 
-Bungie OAuth is interactive (browser + redirect), so it can't run inside a
-stateless function the way the CLI does. The **client** performs OAuth and sends
-its Bungie tokens with each `chat` request. The function builds a short-lived
-`BungieService` per call and never persists tokens.
+   ```bash
+   firebase use --add
+   ```
 
-> To do OAuth server-side, add a function pair (`/auth/start` redirecting to
-> Bungie, `/auth/callback` exchanging the code) mirroring `ghostgpt/auth.py`,
-> and store the resulting tokens in Firestore keyed by the signed-in user.
+2. **Bungie application** (bungie.net → Application settings):
+   - **OAuth Client Type:** `Confidential` — required; refresh tokens (and so
+     stay-logged-in) are only issued to confidential clients.
+   - **Redirect URL:** `https://<project-id>.web.app/auth/callback`
+   - **Scope:** *Read your Destiny 2 information* and *Move or equip Destiny
+     gear and other items*.
 
-## Architecture notes
+3. **Secrets** (stored in Secret Manager, injected at runtime):
 
-- **Manifest** is loaded once per warm instance and cached at module scope
-  (`_get_manifest`). It writes to `settings.ghostgpt_home / "manifest"`; on Cloud
-  Functions only `/tmp` is writable, so set `GHOSTGPT_HOME=/tmp/ghostgpt`.
-- **Conversation memory** uses an in-process `MemorySaver`, keyed by `thread_id`.
-  It survives only while an instance stays warm and is **not** shared across
-  instances. For durable, multi-instance memory swap in a Firestore/Redis
-  LangGraph checkpointer.
-- The `ghostgpt` package is **vendored** into `functions/ghostgpt/` at deploy
-  time by `sync_package.sh` (wired through the `predeploy` hook in
-  `firebase.json`), because Cloud Build only uploads the functions directory.
-  The vendored copy is gitignored.
+   ```bash
+   firebase functions:secrets:set OPENAI_API_KEY
+   firebase functions:secrets:set BUNGIE_API_KEY
+   firebase functions:secrets:set BUNGIE_CLIENT_ID
+   firebase functions:secrets:set BUNGIE_CLIENT_SECRET
+   ```
 
-## Configuration / secrets
+4. **Non-secret config** — `functions/.env`:
 
-The agent reads config from environment variables via `ghostgpt.config.Settings`.
-Store the sensitive ones as Firebase secrets:
+   ```
+   GHOSTGPT_HOME=/tmp/ghostgpt
+   # Required by Settings() but unused by the web flow (Bungie uses the
+   # redirect registered on your app):
+   BUNGIE_REDIRECT_URI=https://localhost:7777/callback
+   # Optional: LLM_MODEL=gpt-4o
+   ```
 
-```bash
-firebase functions:secrets:set OPENAI_API_KEY
-firebase functions:secrets:set BUNGIE_API_KEY
-```
+5. **First deploy** — build the frontend, ship everything:
 
-Non-secret settings (set in `functions/.env` or via deploy env):
+   ```bash
+   cd web && npm ci && npm run build && cd ..
+   firebase deploy
+   ```
 
-```
-GHOSTGPT_HOME=/tmp/ghostgpt
-LLM_MODEL=gpt-4o
-```
+6. **Point chat at the function directly.** Grab the `chat` function's URL from
+   the deploy output (or `firebase functions:list --json`), then:
 
-> Note: `Settings` currently also requires `BUNGIE_CLIENT_ID` /
-> `BUNGIE_CLIENT_SECRET` / `BUNGIE_REDIRECT_URI`. The `chat` path doesn't use
-> them (the client owns OAuth), but they must be present for `Settings()` to
-> instantiate. Provide dummy values if you don't add the server-side OAuth flow.
+   ```bash
+   echo 'VITE_CHAT_URL=https://chat-xxxxxxxxxx-uc.a.run.app' > web/.env.production
+   cd web && npm run build && cd ..
+   firebase deploy --only hosting
+   ```
+
+   Skipping this caps every chat turn at Hosting's ~60 s proxy limit — long
+   agent turns (optimizer runs, scouting) will 504.
+
+7. **(Recommended) Manifest seed.** Run the terminal chat (`ghostgpt`) once
+   locally so `~/.ghostgpt/manifest/` exists. `sync_package.sh` (the predeploy
+   hook) then bundles those parsed cache files (~3.5 MB) into every functions
+   deploy, and cold starts read them locally instead of downloading Bungie's
+   raw tables. The cache is version-checked against Bungie's live manifest at
+   startup, so an outdated seed just re-downloads — never stale data.
+
+## Operational notes
+
+- **Conversation memory is per-instance** (in-process `MemorySaver`): it lasts
+  while an instance stays warm and resets when it recycles. Login survives
+  regardless — tokens live in the browser and auto-refresh via
+  `/auth/refresh`. `max_instances=3` on `chat` caps runaway spend.
+- **Costs:** everything scales to zero. The Cloud Run free tier covers roughly
+  1,500 two-minute agent turns a month; the bill that matters is OpenAI usage
+  per turn.
+- The `ghostgpt` package and the manifest seed are **generated at deploy time**
+  by `sync_package.sh` (wired through `firebase.json`'s `predeploy` hook) and
+  are gitignored — `ghostgpt/` at the repo root is the source of truth.
 
 ## Local development
 
@@ -81,7 +113,7 @@ LLM_MODEL=gpt-4o
 cd functions
 python3.12 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-./sync_package.sh                 # vendor the ghostgpt package
+./sync_package.sh                 # vendor the ghostgpt package + seed
 firebase emulators:start --only functions
 ```
 
@@ -92,11 +124,3 @@ curl -X POST http://127.0.0.1:5001/<PROJECT_ID>/us-central1/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"hello Ghost","access_token":"...","membership_type":3,"membership_id":"..."}'
 ```
-
-## Deploy
-
-```bash
-firebase deploy --only functions
-```
-
-(First run `firebase use --add` to pick the Firebase project.)

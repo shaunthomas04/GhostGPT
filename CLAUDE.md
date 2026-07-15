@@ -30,25 +30,51 @@ Example interactions:
 Keep this table and the README's "Feature Status" section in sync when a feature's
 state changes.
 
-### Deployment (decided 2026-07-10; backend-only image 2026-07-11)
+### Deployment (Docker primary 2026-07-10/11; Firebase re-supported 2026-07-14)
 
-**The FastAPI app (`backend/`) is THE backend, and the ONLY thing deployed.**
-The Docker image (`Dockerfile`) is backend-only — frontends are deliberately
-separate (there will be several UIs; any of them talks to the server's HTTP
-API, cross-origin via `CORS_ORIGIN` or same-origin by volume-mounting a built
-SPA at `/app/web/dist`). No compose file: a single service is just a saved
+**The FastAPI app (`backend/`) is the primary backend.** The Docker image
+(`Dockerfile`) is backend-only — frontends are deliberately separate (there
+will be several UIs; any of them talks to the server's HTTP API, cross-origin
+via `CORS_ORIGIN` or same-origin by volume-mounting a built SPA at
+`/app/web/dist`). No compose file: a single service is just a saved
 `docker run` — the canonical run line lives in `backend/README.md`, along with
 the whole self-hosting story (own Bungie app, TLS for OAuth, single-worker
-constraint). The Firebase Cloud Functions (`functions/`) were a development-era
-choice and are DEPRECATED — do not add features there. Both surfaces share
-their agent-access logic via `ghostgpt/agent_service.py`.
+constraint).
+
+**Firebase (`functions/` + Hosting) is a SUPPORTED OPTIONAL deployment**
+(owner decision 2026-07-14, superseding the 2026-07-11 deprecation) — it runs
+the owner's live PoC. Setup guide: `functions/README.md`. Non-obvious design
+facts, all learned the hard way:
+- Firebase Hosting rewrites hard-cap responses at ~60s (unraisable), so the
+  frontend POSTs chat straight to the `chat` function's run.app URL
+  (`VITE_CHAT_URL` at build time); `chat` runs at the gen2 max (3600s), 2 GB,
+  CORS on (tokens ride in the body, never cookies), `max_instances=3`.
+- Login persists: OAuth is server-side (`authlogin`/`authcallback`), the SPA
+  keeps the payload in localStorage, and `authrefresh` (shared
+  `refresh_tokens` in agent_service) renews it — requires a Confidential
+  Bungie app.
+- Cold starts skip the manifest download via a bundled seed
+  (`functions/manifest_seed/`, ~3.5 MB of parsed caches, refreshed from
+  `~/.ghostgpt/manifest` by `sync_package.sh` at every deploy). The seed is
+  version-checked against Bungie's live manifest — never hard-pin it.
+
+Both surfaces share their agent-access logic via `ghostgpt/agent_service.py` —
+new HTTP-facing behavior goes THERE, never in just one surface.
+
+### Game status (recorded 2026-07-14)
+
+Destiny 2 received its FINAL content update ("Monument of Triumph") on
+2026-06-09 and is in maintenance mode — servers stay up, no new content. The
+manifest is near-frozen but NOT fully frozen: maintenance hotfixes still bump
+it (a version dated 2026-06-29 shipped after the final update), so keep every
+manifest version check. Sandbox/meta reasoning is now essentially historical.
 
 ### Repo Layout Note
 
-`functions/ghostgpt/` is a byte-for-byte mirror of `ghostgpt/` (vendored for the
-deprecated cloud-functions deployment). While `functions/` still exists, keep the
-mirror in sync — `diff -r -x __pycache__ ghostgpt functions/ghostgpt` — but this
-obligation dies when `functions/` is deleted.
+`functions/ghostgpt/` (mirror of `ghostgpt/`) and `functions/manifest_seed/`
+are GENERATED at deploy time by `functions/sync_package.sh` (the `predeploy`
+hook in `firebase.json`) and are gitignored — `ghostgpt/` at the repo root is
+the single source of truth; never edit the vendored copy.
 
 ### Stat System (Armor 3.0 — current sandbox)
 
