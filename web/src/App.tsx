@@ -206,7 +206,7 @@ export default function App() {
       <div className="nameplate">
         <div className="plate-bar" />
         <h1>Ghost</h1>
-        <p>Companion AI. Manages your inventory, loadouts, and builds.</p>
+        <p>Your personal Ghost. Manages your inventory and optimizes your gear.</p>
       </div>
 
       <DialogPanel

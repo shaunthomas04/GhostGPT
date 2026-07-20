@@ -301,7 +301,7 @@ def authcallback(req: https_fn.Request) -> https_fn.Response:
     state = req.args.get("state")
     expected = _read_cookie(req.headers.get("Cookie", ""), _STATE_COOKIE)
 
-    if not code or not state or state != expected:
+    if not code or not state or not expected or not secretsmod.compare_digest(state, expected):
         return https_fn.Response("Invalid OAuth state — try connecting again.", status=400)
 
     try:

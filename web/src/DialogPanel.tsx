@@ -69,7 +69,7 @@ export default function DialogPanel({ messages, busy, input, suggestions, onInpu
           <div className="dialog-intro">
             <p className="line ghost">
               Your Ghost hums to life, eye brightening as it turns to you.
-              &ldquo;There you are, Guardian. Inventory, loadouts, builds — whatever
+              &ldquo;There you are, Guardian. Inventory, stats, builds — whatever
               you need, I&rsquo;m already on it.&rdquo;
             </p>
             <div className="options">

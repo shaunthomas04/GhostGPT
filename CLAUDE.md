@@ -17,7 +17,7 @@ Example interactions:
 - "Equip my best PvP setup."
 - "Build around Hazardous Propulsion."
 
-### Feature Status (updated 2026-07-04)
+### Feature Status (updated 2026-07-20)
 
 | Feature | Status |
 |---|---|
@@ -27,8 +27,12 @@ Example interactions:
 | Weekly Content Report (`weekly_report`) | ✅ COMPLETE (2026-07-08) — featured raids/dungeons + Nightfall tiers with live modifiers (Surges/Threats/Overcharged/Champions/Banes, `{var:N}` resolved via component 1200). FEATURED = an activity version carries the weekly `challenges` objective (component 204) — verified against community trackers 2026-07-08; Master availability is NOT the signal (several rotators keep Master up in off weeks). Current-expansion content (Desert Perpetual, Equilibrium) has its challenge always active, so it always shows featured. Weekly pinnacle rewards were RETIRED in The Edge of Fate (verified: character milestones carry no pinnacle reward categories) — the report says so instead of inventing a list. New raids/dungeons Bungie ships without mode tags must be added to `_KNOWN_RAIDS`/`_KNOWN_DUNGEONS` in manifest.py (The Desert Perpetual was untagged) |
 | Activity Reports (player scouting) | ✅ COMPLETE (2026-07-07) — GM tracking verified live across all eras (Ordeal GMs, named GM Nightfalls, GM Conquests — Conquest clears confirmed landing on the ": Customize" hashes). Ultimate Conquests (the Portal tier above GM) FOLD INTO the GM clear total (product decision 2026-07-07); Expert/Master Conquests stay excluded; reports show the legacy vs current-era split. Known limits (inherent): fastest-full-clear scan is budgeted (25 PGCRs per activity, shortest-first), so heavy checkpoint farmers can show "no full clear"; Iron Banner/per-playlist totals can diverge from third-party trackers |
 
-Keep this table and the README's "Feature Status" section in sync when a feature's
-state changes.
+The public README dropped its per-feature status table and detailed feature notes
+(2026-07-20, in favor of a short gamer-facing "what it can do right now" list plus a
+"Coming soon" callout for the external build/fashion-generation models) — this table
+here remains the detailed, dated source of truth. When a feature's state changes,
+update it here and, if the change is significant enough for a public audience, reflect
+it in the README's "About" section too.
 
 ### Deployment (Docker primary 2026-07-10/11; Firebase re-supported 2026-07-14)
 
@@ -75,6 +79,11 @@ manifest version check. Sandbox/meta reasoning is now essentially historical.
 are GENERATED at deploy time by `functions/sync_package.sh` (the `predeploy`
 hook in `firebase.json`) and are gitignored — `ghostgpt/` at the repo root is
 the single source of truth; never edit the vendored copy.
+
+`FEATURES.md` (the old working-checklist doc) and the root-level architecture
+diagram PNG were removed 2026-07-20 as pre-public-release cleanup — their
+content is superseded by this file (status/roadmap) and the README (public
+feature summary); don't recreate them.
 
 ### Stat System (Armor 3.0 — current sandbox)
 
@@ -186,7 +195,10 @@ Graph state must be strongly typed using Pydantic models. Favor deterministic wo
 **Loadouts are intentionally OUT OF SCOPE (product decision, 2026-07-04).** GhostGPT
 must never create, save, snapshot, or apply Bungie loadouts. Do not add loadout
 features, tools, or docs — equipping happens only as the direct result of a
-build/stat optimization.
+build/stat optimization. The agent's system prompt (`ghostgpt/agent.py`) and the web
+UI's greeting/nameplate copy previously still listed "loadouts" as an in-scope topic —
+a wording bug that contradicted this decision, fixed 2026-07-20. If you touch either
+file again, don't reintroduce the word in a way that implies loadout support.
 
 ### Bungie API Constraints
 - **Cannot delete or dismantle items.** This is an intentional Bungie limitation.
@@ -357,7 +369,7 @@ class BuildRequest(BaseModel):
 ## Future Vision (Backlog — Not Yet Scoped)
 
 - Full build generation + fashion generation — TRAINED MODELS from a separate repo, integrated here when complete (see Phase 3 note)
-- Immersive web UI: a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene (idle float, shell animation while thinking), with chat/inventory/build panels composed into the scene HUD-style (see README "Web UI vision")
+- Immersive web UI: a Three.js 3D Ghost as the centerpiece of a Destiny-styled scene (idle float, shell animation while thinking), with chat/inventory/build panels composed into the scene HUD-style. The 3D Ghost itself already shipped in `web/`; panel composition beyond the current chat/result-card layout is the remaining backlog item. (The README no longer carries a public roadmap — this backlog lives here only.)
 - Artifact perk recommendations by activity
 - Raid-specific and dungeon-specific build presets
 - PvP build recommendations with map/mode awareness
