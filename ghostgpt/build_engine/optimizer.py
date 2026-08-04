@@ -11,16 +11,18 @@ ranking with no LLM and no network:
       → for each armor combination:
             combined base + allocate stat mods toward the targets, in order
             + allocate tuning (each Tier 5 piece's +5/-5 trade or Balanced)
-            + allocate artifice (each artifice piece's free +3 Forged mod)
       → rank by how well each set reaches the targets (capped progress, then total)
       → top-N BuildResults
 
 Targets are GOALS, not hard constraints, so every legal set is ranked and the closest
 ones win — the engine never comes back empty because a goal was unreachable.
 
-Lever set: per-piece base (archetype + masterwork), one stat mod per piece, the
-piece's tuning socket, and the artifice +3 socket (both data-driven per piece — see
-`ArmorPiece.tuning_trades` / `ArmorPiece.is_artifice`).
+Only Tier 4+ armor is ever offered as a candidate (owner decision 2026-08-03 — see
+`armor_search.MIN_GEAR_TIER`); legacy pre-Edge-of-Fate gear, including artifice armor,
+is excluded from the search entirely except as the player's currently-locked exotic.
+
+Lever set: per-piece base (archetype + masterwork), one stat mod per piece, and the
+piece's tuning socket (data-driven per piece — see `ArmorPiece.tuning_trades`).
 """
 
 from dataclasses import dataclass
@@ -31,12 +33,10 @@ from ghostgpt.build_engine.armor import ARMOR_SLOTS, ArmorPiece
 from ghostgpt.build_engine.armor_search import candidates_by_slot
 from ghostgpt.build_engine.constraints import is_valid_set
 from ghostgpt.build_engine.mod_allocator import (
-    ArtificePlacement,
     ModPlacement,
     StatTarget,
     TuningPlacement,
     allocate,
-    allocate_artifice,
     allocate_tuning,
 )
 from ghostgpt.build_engine.scorer import rank_key
@@ -133,7 +133,6 @@ class BuildResult:
     stats: StatBlock
     mod_placements: tuple[ModPlacement, ...]
     tuning_placements: tuple[TuningPlacement, ...] = ()
-    artifice_placements: tuple[ArtificePlacement, ...] = ()
     # (set hash, pieces of it in this build) for each REQUESTED set, request order.
     set_counts: tuple[tuple[int, int], ...] = ()
 
@@ -150,10 +149,6 @@ class BuildResult:
             "tuning": [
                 {"instance_id": iid, "plus": plus, "minus": minus}
                 for iid, plus, minus in self.tuning_placements
-            ],
-            "artifice": [
-                {"instance_id": iid, "stat": stat}
-                for iid, stat in self.artifice_placements
             ],
             "sets": [
                 {"set_hash": set_hash, "count": count}
@@ -223,12 +218,11 @@ def optimize(
             continue
         base = sum((p.base for p in combo), StatBlock())
         modded, placements = allocate(base, _mod_pool(combo), request.targets)
-        tuned, tuning = allocate_tuning(modded, combo, request.targets)
-        final, artifice = allocate_artifice(tuned, combo, request.targets)
+        final, tuning = allocate_tuning(modded, combo, request.targets)
         results.append(
             BuildResult(
                 combo, final.clamped(), tuple(placements), tuple(tuning),
-                tuple(artifice), _set_counts(combo, request.set_hashes),
+                _set_counts(combo, request.set_hashes),
             )
         )
 

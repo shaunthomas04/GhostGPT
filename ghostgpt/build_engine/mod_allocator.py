@@ -9,10 +9,10 @@ arithmetic lives in `stat_calculator`; this is allocation policy only — no I/O
 
 On top of the mods, each piece may have a TUNING socket (Tier 5 gear): a +5/-5 trade
 toward one piece-specific stat, or the +1-to-all Balanced Tuning. `allocate_tuning`
-picks the option per piece (greedily, in piece order) that most improves the scorer's
-rank key, preferring "leave it empty" on ties so we never socket a plug that doesn't
-help. Greedy is deterministic and near-exact here: options are small additive deltas
-and the rank key caps progress at each goal, so per-piece local choices compose.
+picks every tuning-capable piece's option JOINTLY via an exact brute-force search
+(a build has only 5 armor pieces, each with a handful of options, so this is cheap —
+see `_allocate_tuning_exact`), falling back to a piece-by-piece greedy approximation
+only if that search space is ever unexpectedly large.
 
 There are no hard failures — targets are goals, not constraints, so a set is always
 allocated as close to the goals as its mods allow and then ranked by the scorer. The
@@ -20,10 +20,10 @@ greedy fill uses the smallest mod that reaches a target (least overshoot) so big
 stay available for later targets.
 """
 
+from itertools import product
 from typing import TYPE_CHECKING, Iterable
 
 from ghostgpt.build_engine.stat_calculator import (
-    ARTIFICE_BONUS,
     STAT_MAX,
     STAT_MIN,
     STAT_NAMES,
@@ -44,9 +44,6 @@ StatTarget = tuple[str, int]
 # One piece's chosen tuning: (instance_id, plus_stat, minus_stat) for a +5/-5 trade,
 # or (instance_id, None, None) for Balanced Tuning (+1 to all six).
 TuningPlacement = tuple[str, str | None, str | None]
-
-# One artifice piece's chosen +3 Forged mod: (instance_id, stat).
-ArtificePlacement = tuple[str, str]
 
 
 def allocate(
@@ -108,80 +105,116 @@ def _tuning_option_key(
     return (progress,) + _tuning_rank(values, targets)
 
 
-def allocate_tuning(
-    stats: StatBlock, pieces: Iterable["ArmorPiece"], targets: tuple[StatTarget, ...]
-) -> tuple[StatBlock, list[TuningPlacement]]:
-    """Choose each piece's tuning (one of its +5/-5 trades, Balanced, or nothing) on
-    top of `stats`, chasing `targets`. Pieces are processed in order and each takes
-    the option that strictly improves `_tuning_option_key` the most — ties keep the
-    socket empty, so no-op plugs are never socketed.
-    Returns the resulting (pre-clamp) StatBlock and the placements."""
-    values = stats.as_dict()
-    placements: list[TuningPlacement] = []
+# Cap on the joint tuning search space (product of every tuning-capable piece's option
+# count) below which we brute-force the EXACT best combination rather than fall back to
+# the greedy heuristic. A build has at most 5 armor pieces, each with at most 7 options
+# (Balanced + up to 5 trade variants + "leave it empty"), so the true worst case (5
+# fully-flexible pieces at once) is 7**5 = 16,807 — comfortably under this cap. The cap
+# exists only to protect against some future/unusual case with far more per-piece
+# options than the game currently has; it should essentially never trigger in practice.
+_MAX_TUNING_SEARCH_SPACE = 20_000
 
-    for piece in pieces:
-        if not piece.tuning_trades and not piece.tuning_balanced:
-            continue
+
+def _piece_tuning_options(
+    piece: "ArmorPiece",
+) -> list[tuple[dict[str, int], TuningPlacement | None]]:
+    """Every option this piece's tuning socket offers, as (stat deltas, placement):
+    "leave it empty" (no delta, None placement) is always first so it's preferred on
+    ties, then Balanced, then each +5/-5 trade."""
+    options: list[tuple[dict[str, int], TuningPlacement | None]] = [({}, None)]
+    if piece.tuning_balanced:
+        options.append(
+            ({s: TUNING_BALANCED for s in STAT_NAMES}, (piece.instance_id, None, None))
+        )
+    for plus, minus in piece.tuning_trades:
+        options.append(
+            ({plus: TUNING_TRADE, minus: -TUNING_TRADE}, (piece.instance_id, plus, minus))
+        )
+    return options
+
+
+def _apply_deltas(values: dict[str, int], delta: dict[str, int]) -> dict[str, int]:
+    out = dict(values)
+    for stat, d in delta.items():
+        out[stat] += d
+    return out
+
+
+def _allocate_tuning_exact(
+    values: dict[str, int],
+    tunable: list["ArmorPiece"],
+    targets: tuple[StatTarget, ...],
+) -> tuple[dict[str, int], list[TuningPlacement]]:
+    """The TRUE best joint assignment of every tunable piece's option, found by
+    brute-forcing the full cross product. A piece's best individual choice can depend
+    on what another tuning-capable piece in the same build does (e.g. a trade is only
+    worth its minus-side cost if nothing else already covers that target another way),
+    so only a joint search is guaranteed optimal — see module docstring."""
+    per_piece_options = [_piece_tuning_options(p) for p in tunable]
+    best_values = values
+    best_placements: list[TuningPlacement] = []
+    best_key = _tuning_option_key(values, targets)
+    for combo in product(*per_piece_options):
+        candidate = dict(values)
+        placements: list[TuningPlacement] = []
+        for delta, placement in combo:
+            for stat, d in delta.items():
+                candidate[stat] += d
+            if placement is not None:
+                placements.append(placement)
+        key = _tuning_option_key(candidate, targets)
+        if key > best_key:
+            best_key, best_values, best_placements = key, candidate, placements
+    return best_values, best_placements
+
+
+def _allocate_tuning_greedy(
+    values: dict[str, int],
+    tunable: list["ArmorPiece"],
+    targets: tuple[StatTarget, ...],
+) -> tuple[dict[str, int], list[TuningPlacement]]:
+    """Fallback for the (essentially never-hit) case where the exact search space is
+    too large: pieces are processed in order and each takes the option that strictly
+    improves `_tuning_option_key` the most given the others' choices so far — an
+    approximation, not guaranteed optimal (see `_allocate_tuning_exact`)."""
+    placements: list[TuningPlacement] = []
+    for piece in tunable:
         best_key = _tuning_option_key(values, targets)
         best_delta: dict[str, int] | None = None
         best_placement: TuningPlacement | None = None
-
-        options: list[tuple[dict[str, int], TuningPlacement]] = []
-        if piece.tuning_balanced:
-            options.append(
-                ({s: TUNING_BALANCED for s in STAT_NAMES}, (piece.instance_id, None, None))
-            )
-        for plus, minus in piece.tuning_trades:
-            options.append(
-                ({plus: TUNING_TRADE, minus: -TUNING_TRADE}, (piece.instance_id, plus, minus))
-            )
-
-        for delta, placement in options:
-            candidate = dict(values)
-            for stat, d in delta.items():
-                candidate[stat] += d
+        for delta, placement in _piece_tuning_options(piece):
+            if placement is None:
+                continue
+            candidate = _apply_deltas(values, delta)
             key = _tuning_option_key(candidate, targets)
             if key > best_key:
                 best_key, best_delta, best_placement = key, delta, placement
-
         if best_delta is not None and best_placement is not None:
-            for stat, d in best_delta.items():
-                values[stat] += d
+            values = _apply_deltas(values, best_delta)
             placements.append(best_placement)
+    return values, placements
 
-    return StatBlock.of(**values), placements
 
-
-def allocate_artifice(
+def allocate_tuning(
     stats: StatBlock, pieces: Iterable["ArmorPiece"], targets: tuple[StatTarget, ...]
-) -> tuple[StatBlock, list[ArtificePlacement]]:
-    """Choose each artifice piece's +3 Forged mod on top of `stats`, chasing `targets`
-    the same way the scorer ranks. Unlike tuning, +3 to *something* always helps (it's
-    free total), so every artifice piece gets a placement; candidate stats are tried
-    with the piece's CURRENTLY socketed Forged stat first, then targets in priority
-    order, then the rest — so when several stats rank equally, the existing plug wins
-    and no rewrite happens. Returns the (pre-clamp) StatBlock and the placements."""
+) -> tuple[StatBlock, list[TuningPlacement]]:
+    """Choose every tuning-capable piece's tuning (one of its +5/-5 trades, Balanced,
+    or nothing) on top of `stats`, chasing `targets` — JOINTLY and exactly whenever the
+    search space is small enough (always, in practice; see `_MAX_TUNING_SEARCH_SPACE`),
+    falling back to a piece-by-piece greedy approximation only as a safety valve.
+    Returns the resulting (pre-clamp) StatBlock and the placements."""
     values = stats.as_dict()
-    placements: list[ArtificePlacement] = []
+    tunable = [p for p in pieces if p.tuning_trades or p.tuning_balanced]
+    if not tunable:
+        return stats, []
 
-    for piece in pieces:
-        if not piece.is_artifice:
-            continue
-        # Candidate order doubles as the tie-break (first strict max wins).
-        order = [s for s in (piece.artifice_current,) if s]
-        order += [stat for stat, _ in targets if stat not in order]
-        order += [s for s in STAT_NAMES if s not in order]
+    search_space = 1
+    for p in tunable:
+        search_space *= len(_piece_tuning_options(p))
 
-        best_stat = order[0]
-        best_rank = None
-        for stat in order:
-            candidate = dict(values)
-            candidate[stat] += ARTIFICE_BONUS
-            rank = _tuning_rank(candidate, targets)
-            if best_rank is None or rank > best_rank:
-                best_rank, best_stat = rank, stat
+    if search_space <= _MAX_TUNING_SEARCH_SPACE:
+        final_values, placements = _allocate_tuning_exact(values, tunable, targets)
+    else:
+        final_values, placements = _allocate_tuning_greedy(values, tunable, targets)
 
-        values[best_stat] += ARTIFICE_BONUS
-        placements.append((piece.instance_id, best_stat))
-
-    return StatBlock.of(**values), placements
+    return StatBlock.of(**final_values), placements

@@ -46,16 +46,10 @@ class ArmorPiece:
     Balanced Tuning plug is available. Both come from the socket's reusable plugs, so
     lower-tier pieces without an unlocked tuning socket simply have no options.
 
-    `is_artifice` marks legacy artifice armor (verified live: survived into Armor 3.0):
-    a zero-cost socket holding one "X Forged" mod — +3 to any single stat, the
-    optimizer's to re-choose. `artifice_current` is the stat of the Forged mod
-    currently socketed (None when the artifice socket is empty), used to prefer the
-    already-socketed choice on ties so no-op rewrites are avoided.
-
-    `artifice_locked` marks a legacy piece (most old exotics) whose artifice socket
-    exists but is still LOCKED — upgrading is an in-game material spend the API can't
-    (and shouldn't) do, so the engine never counts the +3; the tools layer instead
-    surfaces "upgrade this" advice when such a piece lands in a build."""
+    Only Tier 4+ gear is ever offered to the optimizer as a candidate (owner decision
+    2026-08-03 — see `armor_search.MIN_GEAR_TIER`), so legacy pre-Edge-of-Fate armor
+    (including artifice armor) never gets this far except as the player's currently
+    locked-in exotic."""
 
     instance_id: str
     name: str
@@ -70,9 +64,6 @@ class ArmorPiece:
     set_hash: int = 0  # the armor set (set-bonus system) this piece belongs to; 0 = none
     tuning_trades: tuple[tuple[str, str], ...] = ()  # (plus_stat, minus_stat) options
     tuning_balanced: bool = False
-    is_artifice: bool = False
-    artifice_current: str | None = None  # stat of the Forged mod socketed now, if any
-    artifice_locked: bool = False  # artifice socket exists but needs the in-game upgrade
 
     def __post_init__(self) -> None:
         if self.slot not in ARMOR_SLOTS:

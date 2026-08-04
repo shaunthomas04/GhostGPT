@@ -61,6 +61,15 @@ facts, all learned the hard way:
   (`functions/manifest_seed/`, ~3.5 MB of parsed caches, refreshed from
   `~/.ghostgpt/manifest` by `sync_package.sh` at every deploy). The seed is
   version-checked against Bungie's live manifest — never hard-pin it.
+  **`functions/manifest_seed/` is tracked in git (2026-08-03 decision)**, unlike
+  the vendored `functions/ghostgpt/` mirror — a gitignored seed only exists if
+  whoever runs `firebase deploy` happens to have a populated local
+  `~/.ghostgpt/manifest` cache, so a fresh clone or a CI deploy would silently
+  fall back to the full ~150 MB live download on every cold start. Committing
+  it guarantees the fast path everywhere. Refresh it (`sync_package.sh` +
+  commit the diff) when Bungie ships a real manifest update — the version
+  check means a stale committed seed is never wrong, just occasionally slower
+  once until refreshed.
 
 Both surfaces share their agent-access logic via `ghostgpt/agent_service.py` —
 new HTTP-facing behavior goes THERE, never in just one surface.
@@ -75,10 +84,12 @@ manifest version check. Sandbox/meta reasoning is now essentially historical.
 
 ### Repo Layout Note
 
-`functions/ghostgpt/` (mirror of `ghostgpt/`) and `functions/manifest_seed/`
-are GENERATED at deploy time by `functions/sync_package.sh` (the `predeploy`
-hook in `firebase.json`) and are gitignored — `ghostgpt/` at the repo root is
-the single source of truth; never edit the vendored copy.
+`functions/ghostgpt/` (mirror of `ghostgpt/`) is GENERATED at deploy time by
+`functions/sync_package.sh` (the `predeploy` hook in `firebase.json`) and is
+gitignored — `ghostgpt/` at the repo root is the single source of truth;
+never edit the vendored copy. `functions/manifest_seed/` is also refreshed by
+that same script but, unlike the mirror, IS tracked in git — see the Firebase
+deployment section above.
 
 `FEATURES.md` (the old working-checklist doc) and the root-level architecture
 diagram PNG were removed 2026-07-20 as pre-public-release cleanup — their
@@ -92,10 +103,11 @@ The six stats are **weapons, health, class, grenade, super, melee** (0–200 eac
 no tiers — every point counts, enhanced effects unlock past 100). Armor rolls
 three stats via archetypes (Brawler, Gunner, Specialist, Grenadier, Paragon,
 Bulwark); masterworking adds +5 to each unrolled stat; Tier 5 gear has a tuning
-socket (move 5 points between stats). Artifice armor SURVIVED the transition
-(verified live 2026-07-03): legacy artifice pieces (gearTier 0) keep their +3
-socket, with the six "X Forged" mods renamed to the new stat names; many legacy
-exotics show a locked "Upgrade to Artifice Armor" socket.
+socket (move 5 points between stats). Legacy artifice armor (gearTier 0, pre-
+Edge-of-Fate) technically survived the transition with its own +3 socket, but
+the build engine no longer considers it (see the Stat Optimizer section below)
+— owner decision 2026-08-03: real players are on Tier 4/5 gear by now, and the
+mechanic added meaningful engine complexity for shrinking real-world benefit.
 All sandbox constants live in `build_engine/stat_calculator.py`.
 
 ---
@@ -259,19 +271,36 @@ carry-over. Every known gap from the original plan is now done:
   reads `gearTier` from the instance component and each piece's tuning options from its
   tuning socket's reusable plugs (verified live: legendaries trade toward ONE fixed
   stat; exotic class items offer all 30 trades; lower tiers show the socket locked).
-  `mod_allocator.allocate_tuning` greedily picks each piece's trade/Balanced toward the
-  targets, pruning is tuning-aware, and `_apply_build_mods` sockets the plugs.
   Tuning options are judged by TOTAL capped progress toward all targets first, with the
   scorer's priority order only as tie-break — under strict lexicographic ranking,
   Balanced's +1 to the top target wrongly beat a +5 trade toward a lower target
-  (live-verified regression, fixed 2026-07-04).
-- ~~**Artifice armor.**~~ DONE (2026-07-03). Legacy artifice pieces (including upgraded
-  exotics) keep a zero-cost +3 socket — the six "X Forged" mods, renamed to Armor 3.0
-  stats — plus an "Artifice Armor" intrinsic. The adapter detects the socket (Forged
-  plug, or intrinsic-minus-one when the socket is empty — reusablePlugs is empty
-  there), strips the socketed Forged from `base`, `allocate_artifice` re-aims the free
-  +3 at the targets (preferring the current plug on ties, so no no-op writes), pruning
-  is artifice-aware, and `_apply_build_mods` sockets the chosen Forged plug.
+  (live-verified regression, fixed 2026-07-04). `mod_allocator.allocate_tuning`
+  originally picked each piece's trade/Balanced GREEDILY, one piece at a time — its own
+  docstring called this only "near-exact." Since Tier 4+ is now the whole candidate
+  pool (see below), tuning became the dominant lever, so 2026-08-03 replaced the greedy
+  pass with `_allocate_tuning_exact`: an exact brute-force search over every
+  tuning-capable piece's options JOINTLY (a build has only 5 armor pieces, each with a
+  handful of options, so this is always cheap — bounded by
+  `_MAX_TUNING_SEARCH_SPACE`), falling back to the old greedy method only if that
+  search space is ever unexpectedly large. `_apply_build_mods` sockets the chosen plugs.
+- ~~**Minimum gear tier.**~~ DONE (owner decision 2026-08-03). Only Tier 4+ LEGENDARY
+  armor is ever offered to the optimizer as a candidate (`armor_search.MIN_GEAR_TIER`)
+  — real players own many interchangeable legendary rolls and are on Tier 5 (or at
+  worst Tier 4) gear by now, so legacy pre-Edge-of-Fate legendaries and Tier 1-3
+  pieces are excluded from the search space entirely. Deliberately NOT applied to the
+  exotic slot (refined same day, still 2026-08-03): exotics are a small,
+  often-irreplaceable pool where an older/ungraded roll can still be the best one
+  owned, so every owned copy of the locked exotic is still considered regardless of
+  tier — this floor only restricts non-exotic slots. The player's currently-equipped
+  exotic is, separately, always kept regardless of its own tier even if no other
+  copy exists.
+- ~~**Artifice armor.**~~ REMOVED (owner decision 2026-08-03, previously DONE
+  2026-07-03). The build engine no longer detects or scores artifice armor's free +3
+  socket at all — `ArmorPiece` has no `is_artifice`/`artifice_current`/
+  `artifice_locked` fields, `armor_adapter.py` has no artifice detection, and
+  `mod_allocator.allocate_artifice` is gone. Superseded by the Tier 4+ gear-tier
+  restriction above (artifice pieces are always gearTier 0, so they're excluded
+  either way) — removed outright rather than left as permanently-dead code.
 - ~~**Set bonus perks (user-selectable).**~~ DONE (2026-07-03). The manifest loads
   `DestinyEquipableItemSetDefinition` (56 sets, cached small) and indexes item → set;
   `ArmorPiece.set_hash` carries membership. `optimize_stats` takes `armor_sets` (max
