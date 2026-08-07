@@ -34,7 +34,6 @@ from pydantic import BaseModel, Field
 
 from ghostgpt.build_engine.armor_adapter import (
     armor_pieces_from_profile,
-    artifice_socket_info,
     equipped_exotic_armor,
     tuning_socket_options,
 )
@@ -46,7 +45,6 @@ from ghostgpt.build_engine.optimizer import (
 )
 from ghostgpt.build_engine.armor import ArmorPiece, slot_for_bucket
 from ghostgpt.build_engine.mods import (
-    artifice_plug_hashes,
     cosmetics_in_sockets,
     functional_mods_in_sockets,
     stat_mod_plug_hashes,
@@ -317,15 +315,6 @@ def _format_equipped(
     issues = equip_problems + problems
     if issues:
         lines.append(f"Couldn't apply ({len(issues)}): " + "; ".join(issues) + ".")
-    # Legacy pieces with a still-locked artifice socket: upgrading is an in-game
-    # material spend the API can't do, but it's a free +3 the player is leaving
-    # on the table — worth telling them.
-    upgradable = [p.name for p in build.pieces if p.artifice_locked]
-    if upgradable:
-        lines.append(
-            f"Tip: {', '.join(upgradable)} still has a locked artifice socket — "
-            "upgrade it in-game to unlock a free +3 stat for future optimizations."
-        )
     return "\n".join(lines)
 
 
@@ -671,9 +660,10 @@ def _reserve_carried_mod_energy(
 async def _apply_build_mods(
     ctx: SessionContext, raw: dict[str, Any], character_id: str, build: BuildResult
 ) -> tuple[list[str], list[str]]:
-    """Socket the stat mods, each piece's chosen tuning, and each artifice piece's +3
-    Forged mod; carry over the old build's functional mods (within each new piece's
-    leftover energy) and its shaders/ornaments; then reconcile against a fresh read. Builds a single insert PLAN, fires them sequentially with light retries, and
+    """Socket the stat mods and each piece's chosen tuning; carry over the old build's
+    functional mods (within each new piece's leftover energy) and its shaders/ornaments;
+    then reconcile against a fresh read. Builds a single insert PLAN, fires them
+    sequentially with light retries, and
     reports what actually landed. `raw` is the PRE-equip profile — it holds the old
     equipped build's mods and every piece's socket layout (layouts don't change when a
     piece is equipped). A planned plug the piece ALREADY wears is not re-written (the
@@ -739,21 +729,6 @@ async def _apply_build_mods(
         socket = tuning_socket_options(manifest, raw.get("itemComponents", {}), instance_id)
         if socket is None:
             problems.append(f"{name}: couldn't locate its tuning socket")
-            continue
-        plan_insert(instance_id, socket[0], plug_hash, label)
-
-    # 1c) Artifice — socket each artifice piece's chosen +3 Forged mod (also 0 energy).
-    artifice_plugs = artifice_plug_hashes(manifest)
-    for instance_id, stat in build.artifice_placements:
-        name = piece_names.get(instance_id, instance_id)
-        label = f"+3 {stat} (artifice) → {name}"
-        plug_hash = artifice_plugs.get(stat)
-        if plug_hash is None:
-            problems.append(f"{label}: no matching Forged plug in the manifest")
-            continue
-        socket = artifice_socket_info(manifest, raw.get("itemComponents", {}), instance_id)
-        if socket is None:
-            problems.append(f"{name}: couldn't locate its artifice socket")
             continue
         plan_insert(instance_id, socket[0], plug_hash, label)
 
@@ -910,12 +885,19 @@ async def _fetch_roster(ctx: SessionContext, activity_type: str) -> ScoutedActiv
 
     mode, label = resolve_mode(activity_type)
     # The most recent matching activity may be on any character, so check each and
-    # keep the newest by period (Bungie returns newest-first per character).
-    best: dict[str, Any] | None = None
-    for char in ctx.characters.values():
-        history = await ctx.service.get_activity_history(
-            ctx.membership_type, ctx.membership_id, char.character_id, mode=mode, count=5
+    # keep the newest by period (Bungie returns newest-first per character). Each
+    # character's history is an independent read, so fetch them all concurrently
+    # instead of one at a time.
+    histories = await asyncio.gather(
+        *(
+            ctx.service.get_activity_history(
+                ctx.membership_type, ctx.membership_id, char.character_id, mode=mode, count=5
+            )
+            for char in ctx.characters.values()
         )
+    )
+    best: dict[str, Any] | None = None
+    for history in histories:
         for activity in history.get("activities", []) or []:
             if best is None or activity.get("period", "") > best.get("period", ""):
                 best = activity
@@ -1134,17 +1116,19 @@ async def _player_aggregates(ctx: SessionContext, participant: Participant) -> l
     except BungieAPIError:
         return []
     char_ids = list((profile.get("characters", {}) or {}).get("data", {}).keys())
-    aggregates: list[dict[str, Any]] = []
-    for char_id in char_ids:
+
+    async def _one(char_id: str) -> dict[str, Any] | None:
         try:
-            aggregates.append(
-                await ctx.service.get_aggregate_activity_stats(
-                    participant.membership_type, participant.membership_id, char_id
-                )
+            return await ctx.service.get_aggregate_activity_stats(
+                participant.membership_type, participant.membership_id, char_id
             )
         except BungieAPIError:
-            continue
-    return aggregates
+            return None
+
+    # Characters are independent reads — fetch them all concurrently instead of
+    # one at a time.
+    results = await asyncio.gather(*(_one(char_id) for char_id in char_ids))
+    return [r for r in results if r is not None]
 
 
 async def _specific_activity_clears(
@@ -1207,9 +1191,13 @@ async def _history_pages(
     ctx: SessionContext, participant: Participant, char_ids: list[str], mode: int,
     max_pages: int = _MAX_HISTORY_PAGES,
 ) -> list[dict[str, Any]]:
-    """Paginated activity history for one mode across a player's characters."""
-    pages: list[dict[str, Any]] = []
-    for char_id in char_ids:
+    """Paginated activity history for one mode across a player's characters.
+    A character's own pages are fetched in order (each page's existence depends on
+    the previous one being full), but characters are independent of each other, so
+    they're all paginated concurrently rather than one character at a time."""
+
+    async def _pages_for(char_id: str) -> list[dict[str, Any]]:
+        char_pages: list[dict[str, Any]] = []
         for page in range(max_pages):
             try:
                 history = await ctx.service.get_activity_history(
@@ -1221,10 +1209,13 @@ async def _history_pages(
             activities = history.get("activities", []) or []
             if not activities:
                 break
-            pages.append(history)
+            char_pages.append(history)
             if len(activities) < 250:
                 break
-    return pages
+        return char_pages
+
+    results = await asyncio.gather(*(_pages_for(char_id) for char_id in char_ids))
+    return [page for char_pages in results for page in char_pages]
 
 
 async def _verify_fastest_clears(
@@ -2617,11 +2608,11 @@ def create_tools(ctx: SessionContext) -> list[Any]:
         Use for any "fix my stats" ask: "optimize for 100 health and 100 grenade", "max
         super", "give me 100 health then melee". It moves the chosen pieces onto the
         guardian (including a better-rolled copy of the SAME equipped exotic, if one is
-        owned), equips them, sockets the stat mods, Tier-5 tuning mods, and artifice +3
-        mods needed to hit the target, AND carries your old build's functional mods,
-        shaders, and ornaments onto the swapped-in pieces — exotic ornament included —
-        so the guardian ends up build-ready and looking the same. (Socket writes are
-        slow, so this can take a moment.)
+        owned), equips them, sockets the stat mods and Tier-5 tuning mods needed to hit
+        the target, AND carries your old build's functional mods, shaders, and ornaments
+        onto the swapped-in pieces — exotic ornament included — so the guardian ends up
+        build-ready and looking the same. Only Tier 4+ armor is considered. (Socket
+        writes are slow, so this can take a moment.)
 
         - `targets`: the stats to aim for, IN PRIORITY ORDER (most important first). Each
           goal has a `stat` (one of weapons/health/class/grenade/super/melee) and a

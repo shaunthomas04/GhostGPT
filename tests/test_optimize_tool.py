@@ -1,7 +1,6 @@
 """Tests for the optimize_stats tool's structured-target handling — the deterministic
 LLM→engine bridge. The stat is a validated enum and the value an int, so the model's
-tool-call can't smuggle in a bad stat or a non-numeric goal — plus the report's
-upgrade advice for locked artifice sockets."""
+tool-call can't smuggle in a bad stat or a non-numeric goal."""
 
 from ghostgpt.build_engine.armor import ArmorPiece
 from ghostgpt.build_engine.optimizer import BuildResult
@@ -86,25 +85,11 @@ def test_set_summary_explains_the_bonus_perks() -> None:
     assert "4-piece [NOT active] Power Loader:" in line
 
 
-def _piece(name: str, slot: str, *, artifice_locked: bool = False) -> ArmorPiece:
+def _piece(name: str, slot: str) -> ArmorPiece:
     return ArmorPiece(
         instance_id=name, name=name, slot=slot, class_name="titan", is_exotic=False,
-        base=StatBlock.of(), artifice_locked=artifice_locked,
+        base=StatBlock.of(),
     )
-
-
-def test_format_equipped_suggests_upgrading_locked_artifice_pieces() -> None:
-    build = BuildResult(
-        pieces=(
-            _piece("Old Exotic Helm", "helmet", artifice_locked=True),
-            _piece("Modern Arms", "arms"),
-        ),
-        stats=StatBlock.of(health=100),
-        mod_placements=(),
-    )
-    report = _format_equipped("titan", "Old Exotic Helm", build, ["Old Exotic Helm"], [], [], [])
-    assert "Old Exotic Helm still has a locked artifice socket" in report
-    assert "Modern Arms" not in report.split("Tip:")[1]
 
 
 def test_format_equipped_reports_already_in_place_plugs() -> None:
@@ -121,11 +106,3 @@ def test_format_equipped_reports_already_in_place_plugs() -> None:
     assert "Already in place (2): Balanced Tuning → Vest, +10 health on Vest." in report
 
 
-def test_format_equipped_stays_quiet_without_locked_artifice() -> None:
-    build = BuildResult(
-        pieces=(_piece("Modern Arms", "arms"),),
-        stats=StatBlock.of(),
-        mod_placements=(),
-    )
-    report = _format_equipped("titan", "x", build, [], [], [], [])
-    assert "artifice" not in report.casefold()

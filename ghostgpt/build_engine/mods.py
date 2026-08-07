@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ghostgpt.build_engine.armor_adapter import (
-    _artifice_mod_stat,
     _is_stat_mod,
     _is_tuning,
     _tuning_trade_pair,
@@ -61,17 +60,6 @@ def tuning_plug_hashes(manifest: ManifestService) -> dict[tuple[str, str] | None
             out.setdefault(pair, item_hash)
         elif definition.name.casefold() == "balanced tuning":
             out.setdefault(None, item_hash)
-    return out
-
-
-def artifice_plug_hashes(manifest: ManifestService) -> dict[str, int]:
-    """Map a stat name to its artifice "X Forged" plug hash (+3 to that one stat).
-    Matched by shape + the Artifice type name (see `_artifice_mod_stat`)."""
-    out: dict[str, int] = {}
-    for item_hash, definition in manifest._items.items():
-        stat = _artifice_mod_stat(definition)
-        if stat is not None:
-            out.setdefault(stat, item_hash)
     return out
 
 

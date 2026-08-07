@@ -62,10 +62,6 @@ TUNING_BALANCED = 1
 # Gear tier (1–5) at or above which a piece has the point-moving tuning socket.
 TUNING_TRADE_MIN_TIER = 5
 
-# Legacy artifice armor (survived into Armor 3.0, verified live): a zero-cost socket
-# holding one "X Forged" mod worth +3 to a single stat of the player's choice.
-ARTIFICE_BONUS = 3
-
 
 @dataclass(frozen=True, slots=True)
 class StatBlock:

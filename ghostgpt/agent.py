@@ -349,11 +349,27 @@ def _prune_incomplete_tool_calls(messages: list[AnyMessage]) -> list[AnyMessage]
     return pruned
 
 
+# The ChatOpenAI client owns an httpx connection pool to OpenAI's API; building a
+# fresh one per HTTP turn (create_agent runs on every chat turn — see agent_service.
+# run_turn) throws away its keep-alive connections and pays a new TLS handshake each
+# time. Settings are process-wide and fixed after startup, so one client is reused
+# for the process lifetime; binding different tools per turn (below) is still cheap,
+# schema-only work with no I/O.
+_llm: ChatOpenAI | None = None
+
+
+def _get_llm() -> ChatOpenAI:
+    global _llm
+    if _llm is None:
+        _llm = ChatOpenAI(model=settings.llm_model, api_key=settings.openai_api_key)
+    return _llm
+
+
 def create_agent(
     tools: list[Any],
     checkpointer: BaseCheckpointSaver | None = None,
 ):
-    llm = ChatOpenAI(model=settings.llm_model, api_key=settings.openai_api_key)
+    llm = _get_llm()
     llm_with_tools = llm.bind_tools(tools)
 
     async def assistant(state: AgentState) -> dict[str, Any]:

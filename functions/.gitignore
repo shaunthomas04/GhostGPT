@@ -4,7 +4,12 @@ venv/
 
 # Vendored/generated at deploy time by sync_package.sh — not source of truth
 ghostgpt/
-manifest_seed/
+
+# manifest_seed/ is intentionally tracked (not ignored): committing it guarantees
+# every deploy — including a fresh clone or CI with no local ~/.ghostgpt/manifest
+# cache — ships a working seed and skips the ~150 MB cold-start download. Refresh
+# it (sync_package.sh regenerates from your local cache) and commit the diff
+# whenever Bungie ships a real manifest update.
 
 __pycache__/
 *.pyc

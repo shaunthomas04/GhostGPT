@@ -8,6 +8,7 @@ both resolve from this one table.
 Part of the service layer: nothing outside this module fetches manifest content.
 """
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -94,18 +95,28 @@ class ManifestService:
             meta = (await self._get_json(client, f"{PLATFORM_URL}/Destiny2/Manifest/"))["Response"]
             self._version = meta["version"]
             paths = meta["jsonWorldComponentContentPaths"]["en"]
-            self._items = await self._load_items(client, paths["DestinyInventoryItemDefinition"])
+            # These four loads are independent of each other (each reads its own cache
+            # file / fetches its own path), so run them concurrently instead of
+            # sequentially awaiting each — on a cold start with no manifest seed, the
+            # three small tables download alongside the large item table instead of
+            # after it.
             (
-                self._activities, self._raids, self._dungeons, self._grandmasters,
-                self._gm_conquests,
-            ) = await self._load_activity_defs(client, paths.get("DestinyActivityDefinition"))
-            self._modifiers = await self._load_modifier_defs(
-                client, paths.get("DestinyActivityModifierDefinition")
-            )
-            self._set_names, self._item_sets, self._set_perks = await self._load_item_sets(
-                client,
-                paths.get("DestinyEquipableItemSetDefinition"),
-                paths.get("DestinySandboxPerkDefinition"),
+                self._items,
+                (
+                    self._activities, self._raids, self._dungeons, self._grandmasters,
+                    self._gm_conquests,
+                ),
+                self._modifiers,
+                (self._set_names, self._item_sets, self._set_perks),
+            ) = await asyncio.gather(
+                self._load_items(client, paths["DestinyInventoryItemDefinition"]),
+                self._load_activity_defs(client, paths.get("DestinyActivityDefinition")),
+                self._load_modifier_defs(client, paths.get("DestinyActivityModifierDefinition")),
+                self._load_item_sets(
+                    client,
+                    paths.get("DestinyEquipableItemSetDefinition"),
+                    paths.get("DestinySandboxPerkDefinition"),
+                ),
             )
 
     async def _load_items(self, client: httpx.AsyncClient, item_path: str) -> dict[int, ItemDef]:
